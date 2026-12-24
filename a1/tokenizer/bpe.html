@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BPE Algorithm</title>
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#a1">Assignment 1</a><span class="sep">›</span>
+  <a href="../../index.html#a1-tokenizer">🔤 Tokenizer</a><span class="sep">›</span>
+  <span>BPE algorithm</span>
+</nav>
+
+<section class="topic" id="a1-tokenizer-bpe">
+  <span class="tag">Assignment 1 · Tokenizer · §2.3–2.4</span>
+  <h2>BPE: merging frequent byte pairs</h2>
+  <div class="date">Started Nov 2026 · in progress</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li><i>This will be filled in as we finish each step.</i></li>
+    </ul>
+  </div>
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#why">1 · Why subwords</a>
+    <a href="#idea">2 · The idea</a>
+    <a href="#loop">3 · Step-by-step loop &amp; ties</a>
+    <a href="#pretok">4 · Pre-tokenization</a>
+    <span class="soon">5 · Special tokens</span>
+    <span class="soon">6 · 📝 Problems</span>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="why"><span class="num">1</span>Why subwords? The middle ground</h3>
+  <p>There are two extreme ways to cut text into tokens. Both have a serious problem. BPE sits in between.</p>
+  <p class="caption" style="margin-bottom:4px">Same sentence, three ways:</p>
+  <div class="wordrow"><span class="freq" style="min-width:110px"><b>Bytes / chars</b></span>
+    <span class="chip">M</span><span class="chip">y</span><span class="chip">␣</span><span class="chip">n</span><span class="chip">a</span><span class="chip">m</span><span class="chip">e</span><span class="chip">␣</span><span class="chip">i</span><span class="chip">s</span><span class="chip">␣</span><span class="chip">a</span><span class="chip">n</span><span class="chip">k</span><span class="chip">u</span><span class="chip">r</span>
+    <span class="caption">16 tokens</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:110px"><b>Subwords (BPE)</b></span>
+    <span class="chip new">My</span><span class="chip new">␣name</span><span class="chip new">␣is</span><span class="chip new">␣an</span><span class="chip new">kur</span>
+    <span class="caption">5 tokens (illustrative)</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:110px"><b>Whole words</b></span>
+    <span class="chip">My</span><span class="chip">name</span><span class="chip">is</span><span class="chip" style="background:var(--red-soft);color:var(--red)">[UNK]</span>
+    <span class="caption">4 tokens, but "ankur" wasn't in the vocab, so it's lost ❌</span></div>
+
+  <div class="scroll">
+  <table style="margin-top:14px">
+    <tr><th></th><th>Bytes / characters</th><th>Subwords (BPE) ✅</th><th>Whole words</th></tr>
+    <tr><td><b>Vocab size</b></td><td>tiny (256) ✅</td><td>you choose (e.g. 10K–200K)</td><td>huge (millions of words, names, typos) ❌</td></tr>
+    <tr><td><b>Sequence length</b></td><td>very long ❌</td><td>short-ish ✅</td><td>shortest ✅</td></tr>
+    <tr><td><b>Unknown words?</b></td><td>never ✅</td><td>never: falls back to bytes ✅</td><td>yes: new words become [UNK] ❌</td></tr>
+    <tr><td><b>Related words share pieces?</b></td><td>only single letters</td><td>yes: <code>play</code> + <code>ing</code>, <code>play</code> + <code>ed</code> ✅</td><td>no: <code>play</code> and <code>playing</code> are unrelated IDs ❌</td></tr>
+  </table>
+  </div>
+
+  <div class="callout good"><b>Why BPE is the middle ground:</b> it <b>starts</b> at the byte end (so nothing is ever unknown) and <b>merges toward</b> the word end, but only for pieces that are <b>common</b>. Frequent words like <code>the</code> become one token. Rare words like <code>ankur</code> stay split into a few smaller pieces. The vocab size you choose is the dial between the two extremes.</div>
+  <div class="scale" style="grid-template-columns:1fr;margin-top:8px">
+    <div style="display:flex;align-items:center;gap:8px;font-size:14px;flex-wrap:wrap">
+      <span class="chip">bytes · 256 vocab · longest</span><span class="arrow">→ more merges →</span><span class="chip new">BPE · 10K–200K</span><span class="arrow">→ more merges →</span><span class="chip">words · huge vocab · shortest</span>
+    </div>
+  </div>
+
+  <h3 id="idea"><span class="num">2</span>The idea: glue the most common pair</h3>
+  <p>Bytes give a tiny vocabulary but <b>long sequences</b>. BPE (Byte-Pair Encoding) shortens them by repeating one rule:</p>
+  <div class="callout good" style="font-size:17px"><b>Find the pair of neighbouring tokens that appears most often → glue it into one new token → repeat.</b></div>
+  <p>Tiny example with <code>abababc</code>:</p>
+  <div class="wordrow"><span class="freq">start</span><span class="chip">a</span><span class="chip">b</span><span class="chip">a</span><span class="chip">b</span><span class="chip">a</span><span class="chip">b</span><span class="chip">c</span><span class="caption">7 tokens</span></div>
+  <div class="bars" style="max-width:420px">
+    <div class="bar win"><span>(a, b)</span><span class="fill" style="width:100%"></span><span>3</span></div>
+    <div class="bar"><span>(b, a)</span><span class="fill" style="width:66%"></span><span>2</span></div>
+    <div class="bar"><span>(b, c)</span><span class="fill" style="width:33%"></span><span>1</span></div>
+  </div>
+  <div class="wordrow"><span class="freq">merge 1</span><span class="chip new">ab</span><span class="chip new">ab</span><span class="chip new">ab</span><span class="chip">c</span><span class="caption">4 tokens · vocab = 256 bytes + <code>ab</code></span></div>
+  <ul>
+    <li>Each merge <b>adds 1 token to the vocabulary</b> and makes sequences <b>shorter</b>.</li>
+    <li>You stop when the vocabulary reaches the size you chose (e.g. 10,000 for TinyStories). So <b>final vocab = 256 + special tokens + number of merges</b>.</li>
+    <li>The list of merges, <b>in order</b>, is what "training a tokenizer" produces. Later, to encode new text, you replay those merges in the same order.</li>
+  </ul>
+
+  <h4 style="margin:22px 0 6px">What "vocab 256 + N" means</h4>
+  <p style="margin-top:0">The <b>vocabulary</b> is a numbered list of tokens, and the model only ever sees these <b>token IDs</b>. IDs 0–255 are the single bytes. Each merge adds the <b>next free ID</b> as a shortcut for a <b>sequence of bytes</b>. IDs never change after they're created, and later merges can reuse them as building blocks.</p>
+  <div class="scroll">
+  <table>
+    <tr><th>Merge</th><th>Glue</th><th>New ID</th><th>Token</th><th>Bytes</th></tr>
+    <tr><td>1</td><td>s + t</td><td><b>256</b></td><td><code>st</code></td><td class="mono">115 116</td></tr>
+    <tr><td>2</td><td>e + 256</td><td><b>257</b></td><td><code>est</code></td><td class="mono">101 115 116</td></tr>
+    <tr><td>3</td><td>o + w</td><td>258</td><td><code>ow</code></td><td class="mono">111 119</td></tr>
+    <tr><td>4</td><td>l + 258</td><td>259</td><td><code>low</code></td><td class="mono">108 111 119</td></tr>
+    <tr><td>5</td><td>w + <b>257</b></td><td>260</td><td><code>west</code></td><td class="mono">119 101 115 116</td></tr>
+    <tr><td>6</td><td>n + e</td><td>261</td><td><code>ne</code></td><td class="mono">110 101</td></tr>
+    <tr><td>7</td><td>261 + 260</td><td>262</td><td><code>newest</code></td><td class="mono">110 101 119 101 115 116</td></tr>
+    <tr><td>…</td><td colspan="4" class="caption">8–12: wi, wid, widest (reuses <b>257</b>), lowe, lower</td></tr>
+  </table>
+  </div>
+  <p><b>"newest" over time.</b> The bytes never change, only how they're grouped into IDs:</p>
+  <div class="wordrow"><span class="freq" style="min-width:70px">start</span><span class="chip">110</span><span class="chip">101</span><span class="chip">119</span><span class="chip">101</span><span class="chip">115</span><span class="chip">116</span><span class="caption">6 IDs</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:70px">merge 1</span><span class="chip">110</span><span class="chip">101</span><span class="chip">119</span><span class="chip">101</span><span class="chip new">256</span><span class="caption">5</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:70px">merge 2</span><span class="chip">110</span><span class="chip">101</span><span class="chip">119</span><span class="chip new">257</span><span class="caption">4</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:70px">merge 5</span><span class="chip">110</span><span class="chip">101</span><span class="chip new">260</span><span class="caption">3</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:70px">merge 6</span><span class="chip new">261</span><span class="chip new">260</span><span class="caption">2</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:70px">merge 7</span><span class="chip new">262</span><span class="caption">1 ID = whole word</span></div>
+  <p>A <b>bigger vocabulary</b> means more shortcuts and fewer IDs per text, but more embedding rows to learn. <b>Byte 255</b> (<code>11111111</code>) has no valid UTF-8 label, so it never appears in real text. It stays in the vocabulary anyway, because the rule is one token per possible byte value, so any byte sequence can be represented.</p>
+  <div class="callout warn"><b>Two different "IDs", don't mix them up:</b>
+    <div class="scroll"><table style="margin:6px 0">
+      <tr><th></th><th>What</th><th>Range</th><th>Example</th></tr>
+      <tr><td><b>Code point</b></td><td>which Unicode character</td><td>0 – 1.1M</td><td><code>अ</code> = 2309; 3579 → bytes <span class="mono">224 183 187</span></td></tr>
+      <tr><td><b>Token ID</b></td><td>slot in the tokenizer vocab</td><td>0 – vocab size</td><td>256 = <code>st</code></td></tr>
+    </table></div>
+    Pipeline: <b>character → code point → UTF-8 bytes → token IDs</b>. The tokenizer never sees code points, only bytes. <code>अ</code> starts as 3 tokens <span class="mono">[224, 164, 133]</span>, and BPE may merge them into one new ID if they're common.</div>
+
+  <h3 id="loop"><span class="num">3</span>The full loop, step by step (handout example)</h3>
+  <p>The handout's example corpus (page 7). Instead of the raw text, we count each word once with its frequency: <code>low ×5, lower ×2, widest ×3, newest ×6</code>. Pairs are counted <b>inside words only</b>, and each pair adds the word's frequency. Click <b>Next merge</b>.</p>
+  <div class="stepper" id="bpeStepper">
+    <div class="ctrl">
+      <button id="bpPrev">← Back</button>
+      <button id="bpNext" class="primary">Next merge →</button>
+      <button id="bpReset">Reset</button>
+      <span class="stat" id="bpStat"></span>
+    </div>
+    <div class="two">
+      <div><h5>Words (tokens) × frequency</h5><div id="bpWords"></div></div>
+      <div><h5>Pair counts <span style="text-transform:none">(green = merged next · amber = tied)</span></h5><div class="bars" id="bpBars"></div><div class="caption" id="bpNote"></div></div>
+    </div>
+    <h5 style="margin:14px 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)">Merges learned so far (in order)</h5>
+    <div class="merged-list" id="bpMerges"></div>
+  </div>
+  <div class="callout warn"><b>Ties:</b> when two pairs have the same count, the handout says pick the <b>lexicographically greater</b> pair (compare like dictionary order, and the later one wins). Merge 1 is a tie between <code>(e, s)</code> and <code>(s, t)</code>, both 9. Since <code>"s" &gt; "e"</code>, <code>(s, t)</code> wins.</div>
+
+  <h3 id="pretok"><span class="num">4</span>Pre-tokenization: cut into chunks first</h3>
+  <p><b>Problem:</b> counting pairs over the whole raw text is <b>slow</b> (you'd rescan everything for each merge), and it produces tokens like <code>dog!</code> and <code>dog.</code> that differ only in punctuation.</p>
+  <p><b>Fix:</b> first cut the text into word-like <b>chunks</b> (pre-tokens) with a regex (the GPT-2 pattern <code>PAT</code> on handout page 6, using <code>import regex</code>). The space goes at the <b>front</b> of a word.</p>
+  <div class="wordrow"><span class="freq" style="min-width:80px">text</span><span class="mono">"the cat. the cat! the dog."</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:80px">chunks</span><span class="chip">the</span><span class="chip">␣cat</span><span class="chip" style="background:var(--amber-soft);color:var(--amber)">.</span><span class="chip">␣the</span><span class="chip">␣cat</span><span class="chip" style="background:var(--amber-soft);color:var(--amber)">!</span><span class="chip">␣the</span><span class="chip">␣dog</span><span class="chip" style="background:var(--amber-soft);color:var(--amber)">.</span></div>
+  <div class="two" style="margin-top:12px">
+    <div>
+      <h5 style="margin:0 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)">Rule 1: count each unique chunk once</h5>
+      <table style="margin:0"><tr><th>Chunk</th><th>×</th></tr>
+        <tr><td><code>␣the</code></td><td>2</td></tr><tr><td><code>␣cat</code></td><td>2</td></tr><tr><td><code>.</code></td><td>2</td></tr><tr><td><code>the</code>, <code>␣dog</code>, <code>!</code></td><td>1</td></tr></table>
+      <p class="caption">Same as <code>low ×5, lower ×2</code>. To count <code>(c,a)</code>, look at <code>␣cat</code> once and add 2. "the" can appear millions of times but is processed once, which is a huge speedup.</p>
+    </div>
+    <div>
+      <h5 style="margin:0 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)">Rule 2: pairs only <i>inside</i> a chunk</h5>
+      <p style="margin:0"><code>␣cat</code> → <code>(␣,c)</code> <code>(c,a)</code> <code>(a,t)</code> ✅<br><code>t</code> | <code>!</code> sit next to each other in the text but are in <b>different chunks</b>, so <code>(t,!)</code> is never counted and never merged ❌</p>
+      <p class="caption">Result: BPE learns <code>␣cat</code>, and punctuation stays separate.</p>
+    </div>
+  </div>
+
+  <!-- STEPS: add each step here as it is learned -->
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: BPE</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 10 questions, built from this page and handout §2.3–2.4.</p>
+<h4>Why subwords, and what the vocabulary is</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Compare bytes, whole words and subwords (BPE) as tokens. Why is BPE called the middle ground?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>Bytes:</b> vocabulary is only 256, nothing is ever unknown, but sequences are very long. Long sequences cost more compute and make long-range dependencies harder.</li>
+      <li><b>Whole words:</b> sequences are short, but the vocabulary is huge, and a new word or name becomes an unknown token.</li>
+      <li><b>BPE:</b> starts from bytes (so nothing is unknown) and merges only pieces that are common. Frequent words become one token, rare words stay as a few smaller pieces. The vocabulary size you choose is the dial between the two extremes.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> related words can share pieces (play + ing, play + ed), which whole-word vocabularies cannot do.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> You train a byte-level BPE with <code>vocab_size = 500</code> and one special token. How many merges are learned, and what is in the vocabulary?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Final vocabulary = 256 bytes + special tokens + merges. So merges = 500 - 256 - 1 = <b>243</b>.</p>
+    <ul>
+      <li>IDs 0 to 255 are the single bytes.</li>
+      <li>Then the special token gets the next ID.</li>
+      <li>Each merge adds exactly one new ID, so the last ID is 499.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> byte 255 never appears in valid UTF-8 text, but it stays in the vocabulary because the rule is one token per possible byte value. Also, if you forget the special tokens in the formula, you get 244 merges and the vocabulary is one too big.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> What is the difference between a Unicode code point and a token ID? Take the Hindi letter अ as an example.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>A <b>code point</b> says which character it is. अ is 2309. The range is about 0 to 1.1 million.</li>
+      <li>A <b>token ID</b> is a slot in the tokenizer's vocabulary, from 0 to the vocabulary size. ID 256 might mean "st".</li>
+      <li>The pipeline is character, then code point, then UTF-8 bytes, then token IDs. The tokenizer never sees code points.</li>
+      <li>अ becomes 3 bytes, [224, 164, 133], so it starts as 3 tokens. BPE may merge them into one new ID if they are common in the training data.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> token IDs depend on the trained tokenizer, so the same text has different IDs in different tokenizers. Code points never change.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> What happens when you make the BPE vocabulary bigger? Why not make it very large?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>More merges means more shortcuts, so the same text becomes fewer tokens. The model sees shorter sequences and each step covers more text.</li>
+      <li>But every new token is a new row in the embedding table, and the model must learn it. The output layer also has to score more tokens.</li>
+      <li>Rare tokens get few training examples, so their rows are learned badly.</li>
+      <li>If the vocabulary keeps growing, you move toward the word-level extreme: a huge table of items that are seen rarely.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> it is a trade-off between sequence length and parameters per token, so the best size depends on the data and the model size. Vocabulary sizes in practice are often in the 10K to 200K range.</p>
+  </div></details>
+</div>
+
+<h4>Merges, ties and pre-tokenization</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What exactly is one BPE merge, and what happens to old token IDs when a new merge is added?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>A merge says: "when the token A is directly followed by the token B, replace the two with one new token AB." It is learned by counting adjacent pairs and picking the most frequent one.</p>
+    <ul>
+      <li>The new token gets the next free ID. Old IDs never change.</li>
+      <li>Later merges can reuse earlier tokens as building blocks. In the handout example, "newest" is built as ne + west, where west was itself built from w + est.</li>
+      <li>The ordered list of merges is the real result of training.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> the bytes of a text never change, only how they are grouped into IDs. Each merge makes sequences shorter or equal, never longer.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> In the handout example, the pairs (e, s) and (s, t) both have count 9. Which one is merged, and why does a tie-break rule matter?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>The handout rule: prefer the lexicographically greater pair. "s" is greater than "e", so (s, t) wins and the first merge is "s t".</li>
+      <li>Another example from the handout: among (A,B), (A,C), (B,ZZ) and (BA,A), the winner is (BA,A).</li>
+      <li>Without a fixed rule, the winner could depend on dictionary order or on which process ran first.</li>
+      <li>A different winner gives a different merge list, different token IDs, and a different tokenizer. A model trained with one set of IDs cannot use the other.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> ties are common because counts are integers and many pairs are rare. The rule is a convention, not a better algorithm, but both training and any test must use the same one.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Why do we pre-tokenize before counting pairs? Give two reasons.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>Speed:</b> we count each unique chunk once with its frequency. A chunk like " the" may appear millions of times, but we process it once and add its count. Without this, every merge would rescan the whole corpus.</li>
+      <li><b>Quality:</b> pairs are counted only inside a chunk. So "dog!" and "dog." do not become separate tokens, and (t, !) across two chunks is never counted or merged.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> the original BPE paper split on whitespace only, while the GPT-2 style uses a regex that also splits off punctuation and numbers, and keeps the space at the front of a word. There is no end-of-word token because spaces and punctuation are already bytes in the vocabulary.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What do special tokens like <code>&lt;|endoftext|&gt;</code> do in a BPE tokenizer? How are they treated in training?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>They are strings with a fixed ID that must never be split into several tokens. For example, the end-of-text token marks the boundary between documents and tells the model when to stop generating.</li>
+      <li>They are added to the vocabulary after the 256 bytes.</li>
+      <li>In training, the text is split on them first. They act as hard boundaries, so no merge crosses a document, but they do not add to the pair counts.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> they take a slot in the vocabulary, so they count in the 256 + specials + merges formula.</p>
+  </div></details>
+</div>
+
+<h4>Encoding new text</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> How does a trained BPE tokenizer encode new text? Use "newest" and the first 6 merges of the handout example.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>First pre-tokenize the text, and turn each chunk into UTF-8 bytes.</li>
+      <li>Then, inside each chunk, apply the learned merges in the order they were created. No merge crosses a chunk.</li>
+      <li>The first 6 merges are: s t, e st, o w, l ow, w est, n e. Start with n e w e s t. After "s t" and "e st" we get n e w est. After "w est" we get n e west. After "n e" we get ne west.</li>
+      <li>The result is <code>[ne, west]</code>, which matches the handout.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> with 7 merges (adding "ne west"), the same word becomes a single token. Encoding does not count anything, it only replays the list.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl vhard">Very hard</span> Suppose the merge list has (b, c) first and (a, b) second. Encode "abc". What if someone applied the merges in a different order? Why is the creation order the correct one?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>In creation order: (b, c) first gives a, bc. Now (a, b) no longer finds an adjacent a and b, so the result is [a, bc].</li>
+      <li>If we applied (a, b) first, we would get ab, c, which is different.</li>
+      <li>(b, c) came first in training because it was the most frequent pair at that time. Replaying in the same order reproduces what the text looked like during training, so the tokens match what the model saw.</li>
+      <li>A merge later in the list may need a token made by an earlier merge (for example, "newest" needs "west"), so the order is also required for the merges to be possible at all.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> an earlier merge can block a later one, as here. This is why encoding must be deterministic and tied to the exact merge list the model was trained with.</p>
+  </div></details>
+</div>
+
+</section>
+
+
+<nav class="pager">
+  <a href="unicode-utf8.html"><small>← Previous</small>Unicode &amp; UTF-8</a>
+  <a class="next" href="bpe-training.html"><small>Next →</small>BPE training</a>
+</nav>
+
+</div>
+<script>
+const BPE_STATES = [{"words": [[["l", "o", "w"], 5], [["l", "o", "w", "e", "r"], 2], [["w", "i", "d", "e", "s", "t"], 3], [["n", "e", "w", "e", "s", "t"], 6]], "pairs": [[["e", "s"], 9], [["s", "t"], 9], [["w", "e"], 8], [["l", "o"], 7], [["o", "w"], 7], [["n", "e"], 6], [["e", "w"], 6], [["w", "i"], 3], [["i", "d"], 3], [["d", "e"], 3], [["e", "r"], 2]], "merge": ["s", "t"], "count": 9, "ties": [["e", "s"], ["s", "t"]]}, {"words": [[["l", "o", "w"], 5], [["l", "o", "w", "e", "r"], 2], [["w", "i", "d", "e", "st"], 3], [["n", "e", "w", "e", "st"], 6]], "pairs": [[["e", "st"], 9], [["w", "e"], 8], [["l", "o"], 7], [["o", "w"], 7], [["n", "e"], 6], [["e", "w"], 6], [["w", "i"], 3], [["i", "d"], 3], [["d", "e"], 3], [["e", "r"], 2]], "merge": ["e", "st"], "count": 9, "ties": [["e", "st"]]}, {"words": [[["l", "o", "w"], 5], [["l", "o", "w", "e", "r"], 2], [["w", "i", "d", "est"], 3], [["n", "e", "w", "est"], 6]], "pairs": [[["l", "o"], 7], [["o", "w"], 7], [["n", "e"], 6], [["e", "w"], 6], [["w", "est"], 6], [["w", "i"], 3], [["i", "d"], 3], [["d", "est"], 3], [["w", "e"], 2], [["e", "r"], 2]], "merge": ["o", "w"], "count": 7, "ties": [["l", "o"], ["o", "w"]]}, {"words": [[["l", "ow"], 5], [["l", "ow", "e", "r"], 2], [["w", "i", "d", "est"], 3], [["n", "e", "w", "est"], 6]], "pairs": [[["l", "ow"], 7], [["n", "e"], 6], [["e", "w"], 6], [["w", "est"], 6], [["w", "i"], 3], [["i", "d"], 3], [["d", "est"], 3], [["ow", "e"], 2], [["e", "r"], 2]], "merge": ["l", "ow"], "count": 7, "ties": [["l", "ow"]]}, {"words": [[["low"], 5], [["low", "e", "r"], 2], [["w", "i", "d", "est"], 3], [["n", "e", "w", "est"], 6]], "pairs": [[["n", "e"], 6], [["e", "w"], 6], [["w", "est"], 6], [["w", "i"], 3], [["i", "d"], 3], [["d", "est"], 3], [["low", "e"], 2], [["e", "r"], 2]], "merge": ["w", "est"], "count": 6, "ties": [["n", "e"], ["e", "w"], ["w", "est"]]}, {"words": [[["low"], 5], [["low", "e", "r"], 2], [["w", "i", "d", "est"], 3], [["n", "e", "west"], 6]], "pairs": [[["n", "e"], 6], [["e", "west"], 6], [["w", "i"], 3], [["i", "d"], 3], [["d", "est"], 3], [["low", "e"], 2], [["e", "r"], 2]], "merge": ["n", "e"], "count": 6, "ties": [["n", "e"], ["e", "west"]]}, {"words": [[["low"], 5], [["low", "e", "r"], 2], [["w", "i", "d", "est"], 3], [["ne", "west"], 6]], "pairs": [[["ne", "west"], 6], [["w", "i"], 3], [["i", "d"], 3], [["d", "est"], 3], [["low", "e"], 2], [["e", "r"], 2]], "merge": ["ne", "west"], "count": 6, "ties": [["ne", "west"]]}, {"words": [[["low"], 5], [["low", "e", "r"], 2], [["w", "i", "d", "est"], 3], [["newest"], 6]], "pairs": [[["w", "i"], 3], [["i", "d"], 3], [["d", "est"], 3], [["low", "e"], 2], [["e", "r"], 2]], "merge": ["w", "i"], "count": 3, "ties": [["w", "i"], ["i", "d"], ["d", "est"]]}, {"words": [[["low"], 5], [["low", "e", "r"], 2], [["wi", "d", "est"], 3], [["newest"], 6]], "pairs": [[["wi", "d"], 3], [["d", "est"], 3], [["low", "e"], 2], [["e", "r"], 2]], "merge": ["wi", "d"], "count": 3, "ties": [["wi", "d"], ["d", "est"]]}, {"words": [[["low"], 5], [["low", "e", "r"], 2], [["wid", "est"], 3], [["newest"], 6]], "pairs": [[["wid", "est"], 3], [["low", "e"], 2], [["e", "r"], 2]], "merge": ["wid", "est"], "count": 3, "ties": [["wid", "est"]]}, {"words": [[["low"], 5], [["low", "e", "r"], 2], [["widest"], 3], [["newest"], 6]], "pairs": [[["low", "e"], 2], [["e", "r"], 2]], "merge": ["low", "e"], "count": 2, "ties": [["low", "e"], ["e", "r"]]}, {"words": [[["low"], 5], [["lowe", "r"], 2], [["widest"], 3], [["newest"], 6]], "pairs": [[["lowe", "r"], 2]], "merge": ["lowe", "r"], "count": 2, "ties": [["lowe", "r"]]}, {"words": [[["low"], 5], [["lower"], 2], [["widest"], 3], [["newest"], 6]], "pairs": [], "merge": null, "count": 0, "ties": []}];
+(function () {
+  let i = 0;
+  const $ = id => document.getElementById(id);
+  const total = st => st.words.reduce((a, [t, f]) => a + t.length * f, 0);
+  function render() {
+    const st = BPE_STATES[i], last = i === BPE_STATES.length - 1;
+    const win = st.merge ? st.merge.join('\u0001') : null;
+    const isTie = p => st.ties.some(t => t[0] === p[0] && t[1] === p[1]);
+    $('bpWords').innerHTML = st.words.map(([toks, f]) => {
+      let html = '', k = 0;
+      while (k < toks.length) {
+        const hit = win && k < toks.length - 1 && toks[k] + '\u0001' + toks[k + 1] === win;
+        const cls = t => 'chip' + (t.length > 1 ? ' new' : '') + (hit ? ' hit' : '');
+        if (hit) { html += '<span class="' + cls(toks[k]) + '">' + toks[k] + '</span><span class="' + cls(toks[k+1]) + '">' + toks[k+1] + '</span>'; k += 2; }
+        else { html += '<span class="chip' + (toks[k].length > 1 ? ' new' : '') + '">' + toks[k] + '</span>'; k += 1; }
+      }
+      return '<div class="wordrow"><span class="freq">×' + f + '</span>' + html + '</div>';
+    }).join('');
+    const max = st.pairs.length ? st.pairs[0][1] : 1;
+    $('bpBars').innerHTML = st.pairs.slice(0, 8).map(([p, c]) => {
+      const w = p.join('\u0001') === win, t = !w && isTie(p);
+      return '<div class="bar' + (w ? ' win' : t ? ' tie' : '') + '"><span>(' + p[0] + ', ' + p[1] + ')</span><span class="fill" style="width:' + (100 * c / max) + '%"></span><span>' + c + '</span></div>';
+    }).join('') || '<div class="caption">Done: all 12 merges from the handout learned.</div>';
+    $('bpNote').innerHTML = st.merge
+      ? (st.ties.length > 1 ? 'Tie at ' + st.count + ' → pick the lexicographically greater pair: <b>(' + st.merge.join(', ') + ')</b>' : 'Most frequent: <b>(' + st.merge.join(', ') + ')</b> with ' + st.count)
+      : '';
+    $('bpMerges').innerHTML = BPE_STATES.slice(0, i).map((s, n) => '<span class="chip new">' + (n + 1) + '. ' + s.merge.join(' + ') + '</span>').join('') || '<span class="caption">none yet</span>';
+    $('bpStat').textContent = 'Merge ' + i + ' / ' + (BPE_STATES.length - 1) + ' · total tokens ' + total(st) + ' (from ' + total(BPE_STATES[0]) + ') · vocab 256 + ' + i;
+    $('bpPrev').disabled = i === 0; $('bpNext').disabled = last;
+  }
+  $('bpNext').onclick = () => { if (i < BPE_STATES.length - 1) { i++; render(); } };
+  $('bpPrev').onclick = () => { if (i > 0) { i--; render(); } };
+  $('bpReset').onclick = () => { i = 0; render(); };
+  render();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Training MoEs</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  pre .c { color: var(--muted); }
+  pre .up { color: var(--green); font-weight: 700; }
+  pre .down { color: var(--red); font-weight: 700; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec04">🔀 Lecture 4: Attention alternatives and MoE</a><span class="sep">›</span>
+  <span>Training MoEs</span>
+</nav>
+
+<section class="topic" id="lec04-train">
+  <span class="tag">Lecture 4 · Part B · 4</span>
+  <h2>Training MoEs: gradients, balancing, stability</h2>
+  <div class="date">Written Dec 2026 · concepts over exact numbers</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li><b>Top-k selection has no gradient</b> (a switch, not a dimmer). The router learns how much to trust the experts it picked, never whether an unpicked one would have been better.</li>
+      <li>Only <b>chosen experts</b> get gradients, summed over the tokens routed to them. More tokens → more learning → <b>rich get richer</b> → collapse onto a few experts.</li>
+      <li>Fix used by everyone: a <b>balancing loss</b> <code>α · N · Σ f_i · P_i</code> (f = share of tokens actually received, P = average router probability). Pushes down the probabilities of overloaded experts.</li>
+      <li><b>DeepSeek V3:</b> a per-expert bias <b>b_i</b>, nudged ±γ after each step (no gradients), used only to pick experts. Balances without fighting the main loss; a tiny loss stays as a safety net.</li>
+      <li><b>Practical:</b> router in fp32 + router z-loss (stability); MoEs overfit small fine-tuning sets; <b>upcycling</b> builds an MoE from a dense model.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>Balancing loss (f × P)</b></td><td>even expert use</td><td>✅ no idle / overloaded GPUs</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b>Aux-loss-free bias (DeepSeek V3)</b></td><td>balance without hurting quality</td><td>✅ same, no competing loss</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b>Router in fp32 + router z-loss</b></td><td>stability</td><td>➖ tiny extra</td><td>➖ tiny extra</td><td>➖</td><td>➖</td></tr><tr><td><b>Upcycling a dense model</b></td><td>cheap MoE start</td><td>✅ reuses dense pretraining</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b>Freeze experts when fine-tuning</b></td><td>avoid overfitting</td><td>✅ fewer params to update</td><td>✅ no grads / Adam state for experts</td><td>—</td><td>—</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#nograd">1 · No gradient for the pick</a>
+    <a href="#backward">2 · The backward pass</a>
+    <a href="#collapse">3 · Rich get richer</a>
+    <a href="#options">4 · The options</a>
+    <a href="#loss">5 · Balancing loss</a>
+    <a href="#bias">6 · DeepSeek V3 bias</a>
+    <a href="#who">7 · Who uses what</a>
+    <a href="#practical">8 · Stability, fine-tuning, upcycling</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="nograd"><span class="num">1</span>The core problem: the pick has no gradient</h3>
+  <p>Training asks, for every number: <i>"if I nudge this a tiny bit, does the loss go down?"</i> That's the gradient. If nudging changes nothing, the gradient is 0 and the number never moves.</p>
+<pre>router scores for one token:   E1 = 2.0   E3 = 1.5   E5 = 1.4   (others lower)
+→ top 2 = E1, E3.  E5 is not picked.
+
+nudge E5's score 1.4 → 1.41:   top 2 is still E1, E3 → output unchanged → loss unchanged
+                               → <span class="down">gradient for E5 = 0</span></pre>
+  <ul>
+    <li>Only a <b>big</b> jump (E5 above 1.5) would change the pick, and gradients only see tiny nudges. So the model never feels that E5 might have been better: <b>E5 never ran</b>.</li>
+    <li>For the <b>picked</b> experts, <code>output = 0.53 × E1(x) + 0.32 × E3(x)</code>: nudging E1's score changes its weight 0.53 → output changes → <b>there is a gradient</b>. The router learns <b>how much to trust the experts it picked</b>.</li>
+  </ul>
+  <div class="callout good"><b>Switch vs dimmer:</b> pushing a light switch a tiny bit does nothing until it flips; gradients only feel tiny pushes. Top-k selection is a switch; the weights on the chosen experts are a dimmer.</div>
+
+  <h3 id="backward"><span class="num">2</span>The backward pass in an MoE layer</h3>
+  <p><b>Refresher (Lecture 2):</b> for <code>out = w · in</code>, backward receives <code>dL/dout</code> and does <code>dL/dw = dL/dout · in</code> (update; needs the saved input) and <code>dL/din = dL/dout · w</code> (pass back).</p>
+<pre><span class="c">forward, one token x:</span>
+scores = x · W_router;  g1, g3 = weights of the top 2  (0.53, 0.32)
+y = g1 · E1(x) + g3 · E3(x)                  <span class="c">← saved: x, g, E1's and E3's inner activations</span>
+
+<span class="c">backward receives dL/dy and splits it along the paths the forward took:</span>
+1. chosen experts:   dL/d(E1 out) = g1 · dL/dy   → E1's normal FFN backward: update E1, pass dL/dx back
+                     dL/d(E3 out) = g3 · dL/dy   → same for E3
+2. router:           dL/dg1 = dL/dy · E1(x)      <span class="c">("did E1's output point where the loss wanted?")</span>
+                     → through the softmax → dL/dW_router = x · dL/dscores   (update router)
+3. unchosen experts: dL/d(their out) = 0         → <span class="down">no update</span> (and nothing was saved)
+4. previous layer:   dL/dx = E1's part + E3's part + router's part</pre>
+  <p><b>For a whole batch</b>, weights are shared by all tokens, so a weight's gradient is the <b>sum</b> of all its tokens' contributions; the matmul <code>inᵀ · dL/dout</code> does that sum. In an MoE, <b>each expert sums only over the tokens routed to it</b>:</p>
+<pre>expert 3: got 2,500 tokens   dL/dW_3 = X_3ᵀ · dL/d(out_3) = (4096 × 2,500)·(2,500 × d_ff)  → strong update
+expert 5: got 40 tokens      → gradient summed over 40 tokens                            → weak update
+expert 7: got 0 tokens       → gradient = 0                                              → no update
+router:   used by all 10K    dL/dW_router = (4096 × 10K)·(10K × 8)  → summed over all tokens</pre>
+
+  <h3 id="collapse"><span class="num">3</span>Why a balanced start doesn't stay balanced</h3>
+  <p>With random router weights, tokens start <b>roughly</b> even (not perfectly: real token vectors share common directions, so some router vectors line up with many tokens). Then a feedback loop amplifies any small gap:</p>
+  <div class="pipe">
+    <div class="stage"><b>1</b>expert gets a few more tokens</div>
+    <div class="stage"><b>2</b>more gradient → improves more</div>
+    <div class="stage"><b>3</b>more useful outputs</div>
+    <div class="stage now"><b>4</b>router sends it even more ↻</div>
+  </div>
+<pre>step 1:     expert 3: 14%   expert 7: 11%       <span class="c">(small random gap)</span>
+step 100:   expert 3: 25%   expert 7: 5%
+step 1000:  expert 3: 60%   several experts: ~0%   <span class="down">← collapse</span></pre>
+  <ul>
+    <li>Nothing pushes back; a rarely picked expert can't prove itself (tiny updates keep it weak).</li>
+    <li>Bad for quality (most experts wasted) and for hardware (one GPU overloaded, others idle). Removing balancing makes a few experts take most tokens and the model gets worse.</li>
+  </ul>
+
+  <h3 id="options"><span class="num">4</span>Three options</h3>
+  <ol>
+    <li><b>Reinforcement learning</b> for the routing choice: works, but noisy and complex, not clearly better. Rarely used.</li>
+    <li><b>Random noise</b> on router scores so different experts get tried: early MoEs, mostly dropped.</li>
+    <li><b>Balancing loss</b>: an extra loss that penalizes uneven use. <b>What everyone uses.</b> Fixes the hardware problem and forces the router to spread tokens, so every expert trains.</li>
+  </ol>
+
+  <h3 id="loss"><span class="num">5</span>The balancing loss (Switch Transformer)</h3>
+  <p><b>Two numbers per expert</b>, over a batch. Tiny example: 4 tokens, 2 experts, each token picks 1:</p>
+  <div class="scroll">
+  <table>
+    <tr><th>Token</th><th>Prob. E1</th><th>Prob. E2</th><th>Goes to</th></tr>
+    <tr><td>t1</td><td>0.9</td><td>0.1</td><td>E1</td></tr>
+    <tr><td>t2</td><td>0.7</td><td>0.3</td><td>E1</td></tr>
+    <tr><td>t3</td><td>0.6</td><td>0.4</td><td>E1</td></tr>
+    <tr><td>t4</td><td>0.2</td><td>0.8</td><td>E2</td></tr>
+  </table>
+  </div>
+<pre>f = what actually happened: share of tokens each expert RECEIVED (a count)
+    f1 = 3/4 = 0.75      f2 = 1/4 = 0.25
+
+P = how much the router WANTED each expert, on average (smooth probabilities)
+    P1 = (0.9 + 0.7 + 0.6 + 0.2)/4 = 0.60      P2 = (0.1 + 0.3 + 0.4 + 0.8)/4 = 0.40</pre>
+  <ul>
+    <li><b>f</b> shows who's overloaded, but it's a count: it jumps in steps, so it can't be trained directly.</li>
+    <li><b>P</b> is smooth, so training <b>can</b> nudge it.</li>
+  </ul>
+<pre>balance loss = α × N × Σ_i  f_i × P_i        <span class="c">N = number of experts, α small (e.g. 0.01)</span>
+
+<span class="c">4 experts:</span>
+uneven:  f = [0.55, 0.25, 0.15, 0.05]  P = [0.50, 0.25, 0.15, 0.10]  → Σ f·P = 0.365 → × 4 = 1.46
+even:    f = P = [0.25, 0.25, 0.25, 0.25]                            → Σ f·P = 0.25  → × 4 = 1.00  <span class="up">← minimum</span>
+
+gradient flows through P, proportional to f:
+push down on P_1 ∝ 0.55   <span class="c">← overloaded expert: pushed down hardest</span>
+push down on P_4 ∝ 0.05   <span class="c">← underused expert: barely touched</span></pre>
+  <div class="callout good"><b>In one line:</b> lower the router's probabilities for experts that are already overloaded. That's the push-back the rich-get-richer loop was missing. DeepSeek also balances <b>per GPU</b> so no device holding several experts gets overloaded.</div>
+
+  <h3 id="bias"><span class="num">6</span>DeepSeek V3: balancing without (most of) the loss</h3>
+  <p><b>Issue with the loss:</b> it's a second objective that fights the main one; pushing for balance can cost a little quality.</p>
+  <p><b>The trick:</b> <b>b_i</b> is one plain number per expert (not a weight vector, not learned by gradients), added to the score only when <b>picking</b>:</p>
+<pre>selection score_i = router score_i + b_i         <span class="c">← used ONLY to choose the top k</span>
+combining weights  = plain router scores         <span class="c">← b does NOT affect the output mix</span>
+
+start:            b_i = 0
+after each step:  expert got more than its fair share?  b_i ← b_i − γ     <span class="c">(γ small, e.g. 0.001)</span>
+                  got less than its fair share?         b_i ← b_i + γ
+
+so:  b_i = γ × (steps it was underloaded − steps it was overloaded)      <span class="c">a thermostat, no backprop</span></pre>
+  <div class="scroll">
+  <table>
+    <tr><th>After step</th><th>E1 load</th><th>b1</th><th>E3 load</th><th>b3</th></tr>
+    <tr><td>1</td><td>40% (over)</td><td>−0.001</td><td>15% (under)</td><td>+0.001</td></tr>
+    <tr><td>2</td><td>38% (over)</td><td>−0.002</td><td>17% (under)</td><td>+0.002</td></tr>
+    <tr><td>3</td><td>36% (over)</td><td>−0.003</td><td>18% (under)</td><td>+0.003</td></tr>
+    <tr><td>…</td><td></td><td></td><td></td><td></td></tr>
+    <tr><td>E1: 20 steps over · E3: 10 steps under</td><td></td><td><b>−0.020</b></td><td></td><td><b>+0.010</b></td></tr>
+  </table>
+  </div>
+<pre>router scores:     E1 = 1.50   E3 = 1.49
+biases:            b1 = −0.02  b3 = +0.01
+selection scores:  E1 = 1.48   E3 = 1.50    → E3 picked instead of E1</pre>
+  <p>Once an expert's share settles near fair, it flips between slightly over and slightly under, so b just wobbles around one value. The bias steers <b>who gets picked</b> without distorting <b>what the model outputs</b>.</p>
+
+  <h3 id="who"><span class="num">7</span>Who uses what</h3>
+  <div class="scroll">
+  <table>
+    <tr><th>Approach</th><th>Balancing</th><th>Used by</th></tr>
+    <tr><td><b>Classic</b></td><td>balancing loss only</td><td>most MoEs: Switch, GShard, DeepSeek V1–V2, OLMoE, …</td></tr>
+    <tr><td><b>DeepSeek V3 style</b></td><td><b>bias b</b> as the main tool + a <b>tiny</b> per-sequence loss as a safety net</td><td>DeepSeek V3 and models following its recipe</td></tr>
+  </table>
+  </div>
+  <p class="caption">The tiny per-sequence loss catches one sequence piling onto a few experts even when the batch overall looks balanced. Don't confuse balancing with the router <b>z-loss</b> below, which is for stability.</p>
+
+  <h3 id="practical"><span class="num">8</span>Stability, fine-tuning, upcycling</h3>
+  <p><b>Stability: the router can blow up.</b> It's a softmax (Lecture 3: softmaxes are the usual source of blowups), and MoE training is prone to loss spikes. Cheap fixes, since the router is tiny:</p>
+  <ul>
+    <li><b>Router in fp32</b>, even when everything else is bf16.</li>
+    <li><b>Router z-loss</b>: Lecture 3's z-loss applied to router scores, keeping them from drifting huge. Removing it brings spikes back.</li>
+  </ul>
+  <p><b>Fine-tuning: MoEs overfit small datasets</b> more than dense models (many parameters, each expert sees only a slice of the data). Fixes: fine-tune only the non-expert parts and freeze the experts (Zoph et al.), or use lots of fine-tuning data (DeepSeek: ~1.4M examples).</p>
+  <p><b>Upcycling: build an MoE from a dense model.</b></p>
+<pre>1. take a trained dense model
+2. copy its FFN into every expert      <span class="c">← all experts start identical</span>
+3. add a new router
+4. keep training                       <span class="c">← experts gradually become different</span></pre>
+  <p>Reuses the dense model's training, so much cheaper than starting from zero. Examples: MiniCPM-MoE (8 experts, top 2), Qwen MoE (from Qwen 1.8B: 60 experts + 4 shared, top 4).</p>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: training MoEs</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 8 questions.</p>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Why is training the MoE router hard? What can it learn from gradients, and what can't it?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Top-k selection is discrete: a tiny change to an unpicked expert's score doesn't change which experts run, so the loss doesn't change and its gradient is zero. The router does get gradients through the combining weights of the experts it picked, so it learns how much to trust them, but never whether an unpicked expert would have done better.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Walk through the backward pass of an MoE layer for a batch. Which weights get updated, and from which tokens?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>dL/dy is split along the forward paths. Each chosen expert receives its weight times dL/dy for the tokens routed to it and runs a normal FFN backward; its weight gradient is a matmul over just its tokens (e.g. X_3ᵀ · dL/dout_3), so it sums over those tokens. Experts with no tokens get zero gradient. The router gets gradients through the gate weights (dL/dg = dL/dy · expert output), summed over all tokens. dL/dx combines the chosen experts' and the router's contributions and flows to earlier layers.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Routing starts nearly uniform with random weights. Why does it collapse without balancing?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>A feedback loop: an expert that gets slightly more tokens gets more gradient, improves faster, produces more useful outputs, and the router learns to send it even more. Rarely picked experts get tiny updates and stay weak. Small initial differences (token vectors share common directions) get amplified until a few experts take most tokens.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Explain the Switch Transformer load-balancing loss. What are f and P, and why use both?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Loss = α · N · Σ_i f_i · P_i. f_i is the fraction of tokens actually dispatched to expert i (a count, not differentiable); P_i is the average router probability for expert i (differentiable). It's minimized when both are uniform. The gradient flows through P and is proportional to f, so the router's probabilities are pushed down hardest for the most overloaded experts.</p>
+    <p><b>Strong candidates also mention:</b> α is small (~0.01) so it doesn't dominate the main loss; DeepSeek adds a per-device version.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> What is DeepSeek V3's "auxiliary-loss-free" balancing, and why would you prefer it?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Each expert has a bias b_i added to its score only for top-k selection (not for the combining weights). After each step, b_i is decreased by γ if the expert was overloaded and increased if underloaded, with no gradients involved. It balances load without adding a competing term to the loss, so quality isn't traded for balance. DeepSeek still keeps a tiny per-sequence balance loss as a safety net.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Why are MoE routers a source of instability, and how is it handled?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>The router is a softmax over expert scores; large scores cause overflow or saturation and loss spikes. Fixes: compute the router in fp32 even in bf16 training (cheap, the router is tiny) and add a router z-loss that keeps the scores small. Removing the z-loss brings spikes back.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Why might an MoE overfit during fine-tuning, and what can you do?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>It has many parameters, and each expert sees only part of a small fine-tuning set, so experts can memorize. Options: fine-tune only non-expert parameters (attention, shared layers) and freeze experts, or use a much larger fine-tuning set (DeepSeek used ~1.4M examples).</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What is upcycling?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Initializing an MoE from a trained dense model: copy the dense FFN into every expert, add a fresh router, and continue training so the experts diverge. It reuses the dense model's pretraining compute. Examples: MiniCPM-MoE, Qwen MoE (from Qwen 1.8B).</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <a href="moe-routing.html"><small>← Previous</small>Routing and expert design</a>
+  <a class="next" href="moe-systems.html"><small>Next →</small>Systems and DeepSeek V3</a>
+</nav>
+
+</div>
+</body>
+</html>

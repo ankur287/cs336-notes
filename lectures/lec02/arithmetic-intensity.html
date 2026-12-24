@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arithmetic intensity and the roofline</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  .roof { width: 100%; max-width: 680px; display: block; margin: 12px auto 4px; }
+  .roof text { font-family: inherit; fill: var(--ink); }
+  .roof .mut { fill: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec02">🧮 Lecture 2: Resource accounting</a><span class="sep">›</span>
+  <span>Arithmetic intensity</span>
+</nav>
+
+<section class="topic" id="lec02-intensity">
+  <span class="tag">Lecture 2 · Resource accounting · 4</span>
+  <h2>Arithmetic intensity: why the GPU waits</h2>
+  <div class="date">Written Dec 2026 · concepts over exact numbers</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li>Every op: <b>load from memory → compute → write back</b>. Compute is far faster than memory: the GPU can do <b>~300 FLOPs in the time it fetches 1 byte</b>.</li>
+      <li><b>Arithmetic intensity = FLOPs ÷ bytes moved.</b> Compare it to the GPU's <b>accelerator intensity</b> = peak FLOP/s ÷ memory bandwidth (~300). Below = <b>memory-bound</b> (GPU waits). Above = <b>compute-bound</b> (GPU busy).</li>
+      <li><b>Elementwise ops and matrix × vector are memory-bound. Big matmuls are compute-bound.</b></li>
+      <li>So: training is efficient, <b>LLM decoding is memory-bound → batch it</b>. Elementwise ops are memory-bound → <b>fuse them</b>.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>Arithmetic intensity / roofline</b></td><td>explain memory-bound vs compute-bound</td><td>📏</td><td>—</td><td>📏</td><td>—</td></tr><tr><td><b>Kernel fusion</b></td><td>less memory traffic</td><td>✅ faster (fewer memory trips)</td><td>➖</td><td>✅ faster</td><td>➖</td></tr><tr><td><b>Batching at inference</b></td><td>raise intensity</td><td>—</td><td>—</td><td>✅ more tokens per weight read</td><td>❌ more KV cache</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#idea">1 · The idea</a>
+    <a href="#ai">2 · Intensity</a>
+    <a href="#examples">3 · Examples</a>
+    <a href="#roofline">4 · Roofline</a>
+    <a href="#why">5 · Why it matters</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="idea"><span class="num">1</span>The idea</h3>
+  <div class="pipe">
+    <div class="stage"><b>1 · Load</b>inputs from GPU memory<br><small>limited by bandwidth (bytes/s)</small></div>
+    <div class="stage"><b>2 · Compute</b>the math<br><small>limited by FLOP/s</small></div>
+    <div class="stage"><b>3 · Write</b>outputs back<br><small>limited by bandwidth (bytes/s)</small></div>
+  </div>
+  <p>Whichever is slower sets the pace. Compute is far faster than memory, so <b>unless an op does a lot of math per byte, the GPU spends most of its time waiting for data</b>.</p>
+
+  <h3 id="ai"><span class="num">2</span>Arithmetic intensity</h3>
+<pre>arithmetic intensity = FLOPs ÷ bytes moved       (property of the operation)
+accelerator intensity = peak FLOP/s ÷ bandwidth  (property of the hardware, ~300)</pre>
+  <p><b>Arithmetic intensity</b> is about the <i>work</i>: how much math it does per byte. <b>Accelerator intensity</b> is about the <i>GPU</i>: how much math it can do per byte it can fetch. The bottleneck depends on which one is bigger.</p>
+  <ul>
+    <li>Arithmetic intensity <b>below</b> accelerator intensity → <b>memory-bound</b>.</li>
+    <li>Arithmetic intensity <b>above</b> accelerator intensity → <b>compute-bound</b>. This is what you want.</li>
+  </ul>
+
+  <h3 id="examples"><span class="num">3</span>Three examples</h3>
+  <div class="scroll">
+  <table>
+    <tr><th>Operation</th><th>Why</th><th>Result</th></tr>
+    <tr><td><b>ReLU / elementwise</b></td><td>load a value, 1 op, write it back</td><td>intensity ≪ 1 → <b>memory-bound</b></td></tr>
+    <tr><td><b>Matrix × vector</b></td><td>each weight loaded once, used once</td><td>intensity ≈ 1 → <b>memory-bound</b></td></tr>
+    <tr><td><b>Matrix × matrix</b></td><td>each loaded value is reused across a whole row/column</td><td>intensity grows with size → <b>compute-bound</b></td></tr>
+  </table>
+  </div>
+  <div class="callout good"><b>Why matmul wins:</b> an n × n matmul moves ~3n² numbers but does ~2n³ FLOPs. Math grows faster than data, so bigger matrices = higher intensity.</div>
+
+  <h3 id="roofline"><span class="num">4</span>The roofline plot</h3>
+  <svg class="roof" viewBox="0 0 680 300" role="img" aria-label="Roofline plot: speed rises with intensity until the accelerator intensity, then flattens at peak compute">
+    <rect x="80" y="40" width="469" height="210" fill="var(--red-soft)"/>
+    <rect x="549" y="40" width="71" height="210" fill="var(--green-soft)"/>
+    <line x1="80" y1="250" x2="620" y2="250" stroke="var(--muted)" stroke-width="1"/>
+    <line x1="80" y1="40" x2="80" y2="250" stroke="var(--muted)" stroke-width="1"/>
+    <text class="mut" x="80" y="28" font-size="13">Achieved FLOP/s</text>
+    <line x1="80" y1="240" x2="549" y2="60" stroke="var(--red)" stroke-width="3" stroke-linecap="round"/>
+    <line x1="549" y1="60" x2="620" y2="60" stroke="var(--green)" stroke-width="3" stroke-linecap="round"/>
+    <line x1="549" y1="60" x2="549" y2="250" stroke="var(--muted)" stroke-width="1" stroke-dasharray="4 4"/>
+    <text x="200" y="82" font-size="15" font-weight="700">Memory-bound</text>
+    <text class="mut" x="200" y="100" font-size="13">GPU waits on data</text>
+    <text x="556" y="96" font-size="15" font-weight="700">Compute-</text>
+    <text x="556" y="114" font-size="15" font-weight="700">bound</text>
+    <circle cx="134" cy="219" r="6" fill="var(--red)"/>
+    <text x="146" y="236" font-size="13">ReLU</text>
+    <circle cx="215" cy="188" r="6" fill="var(--red)"/>
+    <text x="227" y="206" font-size="13">Matrix × vector</text>
+    <circle cx="599" cy="60" r="6" fill="var(--green)"/>
+    <text x="610" y="48" font-size="13" text-anchor="end">Big matmul</text>
+    <text class="mut" x="549" y="268" font-size="13" text-anchor="middle">Accelerator intensity ≈ 300</text>
+    <text class="mut" x="340" y="292" font-size="13" text-anchor="middle">Arithmetic intensity: FLOPs per byte moved (log scale)</text>
+  </svg>
+  <ul>
+    <li><b>Left slope:</b> speed is capped by memory. More math per byte = more speed.</li>
+    <li><b>Kink:</b> the accelerator intensity. <b>Flat roof:</b> peak compute, the GPU is fully used.</li>
+    <li>Link to MFU: for one op, <code>MFU ≈ min(1, arithmetic intensity ÷ accelerator intensity)</code>.</li>
+  </ul>
+
+  <h3 id="why"><span class="num">5</span>Why it matters</h3>
+  <ul>
+    <li><b>It explains MFU &lt; 100%.</b> Every memory-bound op leaves the GPU idle while it waits.</li>
+    <li><b>Training vs inference.</b> Training runs matrix × matrix (many tokens at once) → compute-bound. Generating one token at a time is <b>matrix × vector</b> → memory-bound. <b>Batching many users</b> turns it back into matrix × matrix.</li>
+    <li><b>Kernel fusion.</b> GeLU does ~20× the math of ReLU but runs at the same speed, because both wait on memory. Fusing several elementwise ops into one pass loads the data once instead of once per op. <b>FlashAttention</b> is this idea applied to attention.</li>
+    <li><b>Lower precision helps twice:</b> bf16 halves the bytes moved and raises the compute peak.</li>
+  </ul>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: Arithmetic intensity</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 7 questions, one or more per concept on this page.</p>
+
+<h4>The idea and the definition</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl easy">Easy</span> What is arithmetic intensity, and how do you tell whether an operation is memory-bound or compute-bound?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Arithmetic intensity = FLOPs done ÷ bytes moved to and from memory. Compare it to the GPU's <b>accelerator intensity</b> (peak FLOP/s ÷ memory bandwidth). Below it, the op is memory-bound: the GPU waits for data. Above it, the op is compute-bound: the GPU is busy doing math.</p>
+    <p><b>Strong candidates also mention:</b> accelerator intensity is in the hundreds on modern GPUs, and it keeps growing, because compute speeds up faster than memory with each hardware generation.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Draw a roofline plot and explain each part. How does it relate to MFU?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>X axis: arithmetic intensity (log scale). Y axis: achieved FLOP/s. A rising slope on the left, where speed = intensity × bandwidth (memory-bound). A flat roof on the right at peak FLOP/s (compute-bound). The kink is at the accelerator intensity.</p>
+    <p>For a single op, MFU ≈ min(1, arithmetic intensity ÷ accelerator intensity). Ops on the slope can't reach full MFU no matter how good the code is, unless you raise their intensity.</p>
+    <p><b>Strong candidates also mention:</b> different hardware gives different rooflines. A GPU with more bandwidth moves the slope up and the kink left.</p>
+  </div></details>
+</div>
+
+<h4>Examples</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Why are large matrix multiplications compute-bound, while elementwise ops like ReLU are memory-bound?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>ReLU loads each value, does one operation and writes it back, so there is almost no math per byte. An n × n matmul moves about 3n² numbers but does about 2n³ FLOPs, because each value is reused across a whole row or column. The intensity grows with n, so large matmuls pass the accelerator intensity.</p>
+    <p><b>Strong candidates also mention:</b> small matmuls can still be memory-bound. This is one reason models use large hidden sizes and batch sizes.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> A colleague replaces GeLU with ReLU to speed up training, because ReLU is "cheaper". Will it help?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Barely, if at all. Both are elementwise and memory-bound: their time is set by loading and writing the data, not by the math. GeLU's extra math happens while the GPU would be waiting anyway.</p>
+    <p><b>Strong candidates also mention:</b> the real win is fusing the activation with the operation before or after it, so the data isn't written to memory and read back.</p>
+  </div></details>
+</div>
+
+<h4>Why it matters</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Why is LLM text generation (decoding) memory-bound even though training the same model is compute-bound? How do serving systems deal with it?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>During decoding, each step processes one new token per sequence, so each layer does matrix × vector: every weight is loaded from memory and used once. Intensity ≈ 1, far below the accelerator intensity. Training processes many tokens at once, so it's matrix × matrix.</p>
+    <p>Fix: <b>batch</b> many users' requests together, so each loaded weight is used for many tokens. That raises intensity roughly in proportion to the batch size.</p>
+    <p><b>Strong candidates also mention:</b> decoding also reads the KV cache, which grows with context length and is also memory-bound. Smaller formats (fp8, int4 weights) help because they cut the bytes moved.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> What is kernel fusion, and why does it speed things up? Give an example.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Combining several operations into one GPU kernel, so intermediate results stay in fast on-chip memory instead of being written to main GPU memory and read back. For memory-bound ops, time is mostly memory trips, so cutting trips cuts time almost directly.</p>
+    <p>Example: bias add + GeLU + dropout in one pass instead of three. Bigger example: <b>FlashAttention</b> computes attention in tiles and never writes the full attention matrix to memory.</p>
+    <p><b>Strong candidates also mention:</b> fusion doesn't reduce FLOPs. It reduces bytes moved, so it raises arithmetic intensity.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> How does switching from fp32 to bf16 change the roofline picture?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>It helps twice. Each value is half the bytes, so the same op moves half the data and its intensity doubles. And the GPU's peak FLOP/s in bf16 is much higher than in fp32, which raises the roof.</p>
+    <p><b>Strong candidates also mention:</b> the higher roof also raises the accelerator intensity (the kink moves right), so an op needs higher intensity to be compute-bound in bf16. Memory-bound ops gain from the halved bytes, compute-bound ones from the higher peak.</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <a href="flops-6nd.html"><small>← Previous</small>FLOPs, the 6 rule and MFU</a>
+  <a class="next" href="training-memory.html"><small>Next →</small>Training memory: everything in one place</a>
+</nav>
+
+</div>
+</body>
+</html>

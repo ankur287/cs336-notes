@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attention variants: KV cache, GQA, sliding windows</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  pre .c { color: var(--muted); }
+  pre .up { color: var(--green); font-weight: 700; }
+  pre .down { color: var(--red); font-weight: 700; }
+  .fig { width: 100%; max-width: 680px; display: block; margin: 14px auto 6px; }
+  .fig text { font-family: inherit; fill: var(--ink); }
+  .fig .mut { fill: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec03">🏗️ Lecture 3: Architecture</a><span class="sep">›</span>
+  <span>Attention variants</span>
+</nav>
+
+<section class="topic" id="lec03-attn">
+  <span class="tag">Lecture 3 · Architecture · 6</span>
+  <h2>Attention variants: KV cache, GQA and sliding windows</h2>
+  <div class="date">Written Dec 2026 · concepts over exact numbers</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li><b>KV cache:</b> when generating one token at a time, store every token's k and v (in every layer) so they're computed <b>once</b>, never again. Saves a factor of t in the big matmuls.</li>
+      <li>But the cache is <b>big</b> and must be <b>read at every step</b> → generation is <b>memory-bound</b>, and a big cache means smaller batches.</li>
+      <li><b>MQA / GQA:</b> keep one query per head, but <b>share keys and values across heads</b> (1 shared = MQA, a few groups = GQA). Cache shrinks by (query heads ÷ KV heads).</li>
+      <li><b>It's an inference win, not a training win:</b> parameters barely drop, because most parameters are in the FFN.</li>
+      <li><b>Sliding-window attention:</b> most layers look only at the last W tokens (compute n·W, cache capped at W), with a full-attention layer every few layers for long range. Helps <b>both</b> training (long sequences) and inference.</li>
+      <li><b>GQA is the standard</b> (LLaMA 2 70B, LLaMA 3, Mistral, Qwen): most of MQA's saving with almost no quality loss.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>KV cache</b></td><td>no recomputation</td><td>—</td><td>—</td><td>✅ huge (×t fewer FLOPs)</td><td>❌ stores k, v for every token</td></tr><tr><td><b>GQA / MQA</b></td><td>smaller KV cache</td><td>✅ small (~12%)</td><td>✅ small</td><td>✅ less cache to read</td><td>✅ cache ÷ (query/KV heads)</td></tr><tr><td><b>Sliding window + some full layers</b></td><td>cheaper long context</td><td>✅ n·W instead of n² (long seqs)</td><td>✅ smaller attention activations</td><td>✅ read only W tokens</td><td>✅ cache capped at W</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#kv">1 · KV cache</a>
+    <a href="#catch">2 · The catch</a>
+    <a href="#gqa">3 · MQA and GQA</a>
+    <a href="#train">4 · Inference, not training</a>
+    <a href="#swa">5 · Sliding window</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="kv"><span class="num">1</span>The KV cache</h3>
+  <p><b>Training</b> processes all tokens of a sequence <b>at once</b> (big matrix × matrix, compute-bound). <b>Generating text</b> goes <b>one token at a time</b>: token 101 must attend to the keys and values of tokens 1 to 100.</p>
+  <p><b>One generation step</b>, processing new token 5, in every layer:</p>
+  <svg class="fig" viewBox="0 0 680 300" role="img" aria-label="Generation step 5: k and v for tokens 1 to 4 come from the cache; token 5 computes q5, k5 and v5; q5 is compared with all five keys"><defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs><text x="230" y="34" font-size="15" font-weight="700" text-anchor="middle">K</text><text x="330" y="34" font-size="15" font-weight="700" text-anchor="middle">V</text><g stroke="var(--muted)" stroke-width="1.2" fill="none" stroke-dasharray="3 3"><path d="M520 235 L460 235 L460 65 L272 65" marker-end="url(#ah)"/><line x1="460" y1="105" x2="272" y2="105" marker-end="url(#ah)"/><line x1="460" y1="145" x2="272" y2="145" marker-end="url(#ah)"/><line x1="460" y1="185" x2="272" y2="185" marker-end="url(#ah)"/><line x1="460" y1="235" x2="272" y2="235" marker-end="url(#ah)"/></g><text class="mut" x="40" y="70" font-size="13">token 1</text><rect x="190" y="50" width="80" height="30" rx="4" fill="var(--bg)" stroke="var(--line)"/><text class="mut" x="230" y="70" font-size="13" text-anchor="middle">k1</text><rect x="290" y="50" width="80" height="30" rx="4" fill="var(--bg)" stroke="var(--line)"/><text class="mut" x="330" y="70" font-size="13" text-anchor="middle">v1</text><text class="mut" x="40" y="110" font-size="13">token 2</text><rect x="190" y="90" width="80" height="30" rx="4" fill="var(--bg)" stroke="var(--line)"/><text class="mut" x="230" y="110" font-size="13" text-anchor="middle">k2</text><rect x="290" y="90" width="80" height="30" rx="4" fill="var(--bg)" stroke="var(--line)"/><text class="mut" x="330" y="110" font-size="13" text-anchor="middle">v2</text><text class="mut" x="40" y="150" font-size="13">token 3</text><rect x="190" y="130" width="80" height="30" rx="4" fill="var(--bg)" stroke="var(--line)"/><text class="mut" x="230" y="150" font-size="13" text-anchor="middle">k3</text><rect x="290" y="130" width="80" height="30" rx="4" fill="var(--bg)" stroke="var(--line)"/><text class="mut" x="330" y="150" font-size="13" text-anchor="middle">v3</text><text class="mut" x="40" y="190" font-size="13">token 4</text><rect x="190" y="170" width="80" height="30" rx="4" fill="var(--bg)" stroke="var(--line)"/><text class="mut" x="230" y="190" font-size="13" text-anchor="middle">k4</text><rect x="290" y="170" width="80" height="30" rx="4" fill="var(--bg)" stroke="var(--line)"/><text class="mut" x="330" y="190" font-size="13" text-anchor="middle">v4</text><text x="40" y="240" font-size="14" font-weight="700">token 5 (new)</text><rect x="190" y="220" width="80" height="30" rx="4" fill="var(--green-soft)" stroke="var(--green)"/><text x="230" y="240" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--green)">k5</text><rect x="290" y="220" width="80" height="30" rx="4" fill="var(--green-soft)" stroke="var(--green)"/><text x="330" y="240" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--green)">v5</text><rect x="180" y="42" width="200" height="166" rx="8" fill="none" stroke="var(--muted)" stroke-dasharray="4 4"/><rect x="520" y="220" width="80" height="30" rx="4" fill="var(--green-soft)" stroke="var(--green)"/><text x="560" y="240" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--green)">q5</text><text class="mut" x="560" y="205" font-size="13" text-anchor="middle">q5 · every k</text><text class="mut" x="280" y="282" font-size="13" text-anchor="middle">dashed box = KV cache: loaded, not recomputed</text><rect x="440" y="272" width="12" height="12" rx="2" fill="var(--bg)" stroke="var(--line)"/><text x="458" y="282" font-size="13">from cache</text><rect x="540" y="272" width="12" height="12" rx="2" fill="var(--green-soft)" stroke="var(--green)"/><text x="558" y="282" font-size="13">computed now</text></svg>
+  <ol>
+    <li>Compute <b>only token 5's</b> <code>q5</code>, <code>k5</code>, <code>v5</code> (one token's worth of matmuls).</li>
+    <li>Add <code>k5</code>, <code>v5</code> to the cache.</li>
+    <li><b>The q · k part still happens:</b> <code>q5·k1 … q5·k5</code> (including its own k5: a token also attends to itself).</li>
+    <li>Softmax, then weighted sum of <code>v1 … v5</code> (including v5).</li>
+    <li>FFN on <b>token 5 only</b>.</li>
+  </ol>
+  <p><b>In short:</b> for each new token, compute q, k and v; use all three now; <b>keep k and v</b> for every future token; throw q away. Each token's k and v are computed <b>exactly once</b>.</p>
+
+  <p><b>What the cache saves</b>: without it, getting token 3's k in layer 10 needs token 3's output from layer 9, which needs layer 8… so every step would <b>re-run the whole model over the entire prefix</b>.</p>
+  <div class="scroll">
+  <table>
+    <tr><th>At step t</th><th>Without cache</th><th>With cache</th></tr>
+    <tr><td>Projections (q, k, v) + FFN</td><td>all t tokens, all layers</td><td><b>1 token</b></td></tr>
+    <tr><td>q · k dot products</td><td>t² (every token vs every token)</td><td>t (new q vs all keys)</td></tr>
+    <tr><td>Big-matmul cost</td><td>~2 × params × <b>t</b></td><td>~2 × params × <b>1</b></td></tr>
+  </table>
+  </div>
+  <p class="caption">Token 1001 of a 70B model: ~1.4 × 10¹¹ FLOPs with a cache vs ~1.4 × 10¹⁴ without, 1000× less.</p>
+  <ul>
+    <li><b>Why caching is allowed:</b> the <b>causal mask</b>. A token never looks at later tokens, so token 3's k and v depend only on tokens 1 to 3 and <b>never change</b>.</li>
+    <li><b>Why no Q cache:</b> a query asks "what should <b>I</b> look at?". Only the newest token asks; old queries are never needed again.</li>
+    <li><b>What the cache is:</b> just the k and v vectors for every token, in every layer.</li>
+  </ul>
+
+  <h3 id="catch"><span class="num">2</span>The catch: the bottleneck moves to memory</h3>
+<pre>KV cache per token = 2 (k and v) × layers × d_model × bytes
+
+<span class="c">70B-size model (80 layers, d_model 8192, bf16), normal attention:</span>
+per token:             2 × 80 × 8192 × 2 bytes ≈ 2.6 MB
+4,000-token context:   ≈ 10.7 GB     <span class="down">← for ONE sequence</span></pre>
+  <ul>
+    <li>The cache is a <b>huge win</b> (no recomputation). It doesn't take the advantage away; it <b>moves the bottleneck</b>:</li>
+    <li><b>Without cache:</b> slow from massive recomputation (compute).</li>
+    <li><b>With cache:</b> each step does a little math but must <b>read the whole cache</b> → <b>memory-bound</b> (like matrix × vector, Lecture 2). And the cache <b>eats GPU memory</b> → <b>fewer sequences per batch</b>, and batching is the main fix for memory-bound work.</li>
+  </ul>
+  <div class="callout warn"><b>So:</b> a smaller KV cache = faster generation and bigger batches. That's what MQA and GQA do.</div>
+
+  <h3 id="gqa"><span class="num">3</span>MQA and GQA: share keys and values across heads</h3>
+  <p><b>Normal multi-head attention (MHA):</b> every head has its own q, k and v. 8 heads → each token caches <b>8 k's and 8 v's</b> per layer.</p>
+  <p><b>The idea:</b> keep a separate <b>query</b> per head (each head still asks its own question), but let heads <b>share keys and values</b>. Only k and v are cached, so sharing them shrinks the cache.</p>
+  <svg class="fig" viewBox="0 0 680 250" role="img" aria-label="MHA: 8 query heads each with its own key/value head. GQA: 8 query heads share 2 key/value heads. MQA: 8 query heads share 1 key/value head."><text x="126" y="30" font-size="15" font-weight="700" text-anchor="middle">MHA (normal)</text><line x1="49" y1="78" x2="49.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="71" y1="78" x2="71.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="93" y1="78" x2="93.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="115" y1="78" x2="115.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="137" y1="78" x2="137.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="159" y1="78" x2="159.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="181" y1="78" x2="181.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="203" y1="78" x2="203.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><rect x="40" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="62" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="84" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="106" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="128" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="150" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="172" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="194" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="40" y="140" width="18" height="22" rx="3" fill="var(--green-soft)" stroke="var(--green)"/><rect x="62" y="140" width="18" height="22" rx="3" fill="var(--green-soft)" stroke="var(--green)"/><rect x="84" y="140" width="18" height="22" rx="3" fill="var(--green-soft)" stroke="var(--green)"/><rect x="106" y="140" width="18" height="22" rx="3" fill="var(--green-soft)" stroke="var(--green)"/><rect x="128" y="140" width="18" height="22" rx="3" fill="var(--green-soft)" stroke="var(--green)"/><rect x="150" y="140" width="18" height="22" rx="3" fill="var(--green-soft)" stroke="var(--green)"/><rect x="172" y="140" width="18" height="22" rx="3" fill="var(--green-soft)" stroke="var(--green)"/><rect x="194" y="140" width="18" height="22" rx="3" fill="var(--green-soft)" stroke="var(--green)"/><text class="mut" x="126" y="190" font-size="13" text-anchor="middle">8 K,V per token</text><text x="126" y="212" font-size="14" font-weight="700" text-anchor="middle">cache 1×</text><text x="339" y="30" font-size="15" font-weight="700" text-anchor="middle">GQA (groups)</text><line x1="262" y1="78" x2="295.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="284" y1="78" x2="295.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="306" y1="78" x2="295.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="328" y1="78" x2="295.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="350" y1="78" x2="383.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="372" y1="78" x2="383.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="394" y1="78" x2="383.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="416" y1="78" x2="383.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><rect x="253" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="275" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="297" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="319" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="341" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="363" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="385" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="407" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="275" y="140" width="40" height="22" rx="3" fill="var(--green-soft)" stroke="var(--green)"/><rect x="363" y="140" width="40" height="22" rx="3" fill="var(--green-soft)" stroke="var(--green)"/><text class="mut" x="339" y="190" font-size="13" text-anchor="middle">2 K,V per token</text><text x="339" y="212" font-size="14" font-weight="700" text-anchor="middle">cache 4× smaller</text><text x="552" y="30" font-size="15" font-weight="700" text-anchor="middle">MQA (all share)</text><line x1="475" y1="78" x2="552.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="497" y1="78" x2="552.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="519" y1="78" x2="552.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="541" y1="78" x2="552.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="563" y1="78" x2="552.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="585" y1="78" x2="552.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="607" y1="78" x2="552.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><line x1="629" y1="78" x2="552.0" y2="140" stroke="var(--muted)" stroke-width="0.8"/><rect x="466" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="488" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="510" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="532" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="554" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="576" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="598" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="620" y="56" width="18" height="22" rx="3" fill="var(--violet-soft)" stroke="var(--violet)"/><rect x="522" y="140" width="60" height="22" rx="3" fill="var(--green-soft)" stroke="var(--green)"/><text class="mut" x="552" y="190" font-size="13" text-anchor="middle">1 K,V per token</text><text x="552" y="212" font-size="14" font-weight="700" text-anchor="middle">cache 8× smaller</text><rect x="200" y="230" width="12" height="12" rx="2" fill="var(--violet-soft)" stroke="var(--violet)"/><text x="218" y="240" font-size="13">query heads</text><rect x="330" y="230" width="12" height="12" rx="2" fill="var(--green-soft)" stroke="var(--green)"/><text x="348" y="240" font-size="13">key/value heads (cached)</text></svg>
+  <ul>
+    <li><b>MQA</b> (multi-query): all query heads share <b>one</b> k and v. Biggest saving, <b>small quality loss</b> (every head looks at the same keys and values).</li>
+    <li><b>GQA</b> (grouped-query): heads split into <b>groups</b>; each group shares one k and v. The number of groups is a <b>knob between quality and speed</b>. <b>Almost no quality loss.</b></li>
+  </ul>
+
+  <p><b>In matrix terms</b>, per layer: instead of one K and one V <b>per head</b>, make only <b>G</b> of each (G = 1 for MQA; 2, 4, 8… for GQA). Queries stay one per head. LLaMA-style layer, d_model 4096, 32 query heads, head_dim 128:</p>
+<pre>        MHA (32 KV heads)        GQA (8 KV heads)          MQA (1 KV head)
+W_Q     4096 × 4096 (32 × 128)   4096 × 4096               4096 × 4096         <span class="c">← unchanged</span>
+W_K     4096 × 4096 (32 × 128)   4096 × 1024 (8 × 128)     4096 × 128 (1 × 128)
+W_V     4096 × 4096 (32 × 128)   4096 × 1024               4096 × 128</pre>
+  <ul>
+    <li>Still one W_K matrix, just <b>narrower</b>: G head-slices of 128 instead of 32.</li>
+    <li>With 8 KV heads: query heads 1 to 4 use KV head 1, heads 5 to 8 use KV head 2, and so on. Each query head computes its own scores against its group's shared keys and values.</li>
+    <li>Cached per token per layer: 8 × 128 for k and 8 × 128 for v instead of 32 × 128 each → <b>4× smaller</b> here.</li>
+  </ul>
+<pre><span class="c">70B example with GQA (64 query heads, 8 KV heads):</span>
+per token:            2.6 MB  →  0.33 MB
+4,000-token context:  10.7 GB →  1.3 GB      <span class="up">← 8× smaller</span></pre>
+  <div class="scroll">
+  <table>
+    <tr><th>Model</th><th>Query heads</th><th>KV heads</th><th>Cache saving</th></tr>
+    <tr><td>LLaMA 2 70B</td><td>64</td><td>8</td><td>8×</td></tr>
+    <tr><td>LLaMA 3, Mistral, Qwen</td><td colspan="3">GQA</td></tr>
+  </table>
+  </div>
+  <p class="caption">Also worth knowing: <b>MLA</b> (DeepSeek) compresses k and v into a small "latent" vector before caching, another way to shrink the cache.</p>
+
+  <h3 id="train"><span class="num">4</span>An inference win, not a training win</h3>
+  <ul>
+    <li>GQA helps the <b>KV cache during inference</b>: less to read every step, smaller cache, bigger batches.</li>
+    <li>For <b>training</b>, the gain is small. The parameter drop is small because <b>most parameters are in the FFN</b>:</li>
+  </ul>
+<pre><span class="c">per layer, in units of d_model² (from the hyperparameters page: 12 total)</span>
+MHA:  W_Q 1 + W_K 1    + W_V 1    + W_O 1  = 4      FFN 8   → total 12
+GQA (1/4 of the KV heads):
+      W_Q 1 + W_K 0.25 + W_V 0.25 + W_O 1  = 2.5    FFN 8   → total 10.5   <span class="c">(~12% fewer)</span></pre>
+  <ul>
+    <li>Training still processes all tokens at once (compute-bound), so there's no cache to shrink; the only saving is those slightly smaller K and V matrices.</li>
+  </ul>
+  <div class="callout good"><b>In one line:</b> MQA/GQA share keys and values across heads, shrinking the KV cache by (query heads ÷ KV heads). That's a big win for <b>inference</b>; for <b>training</b> the parameter and compute savings are small, since most parameters live in the FFN.</div>
+
+  <h3 id="swa"><span class="num">5</span>Sliding-window attention</h3>
+  <p><b>The problem with full attention:</b> every token attends to <b>all</b> previous tokens, so compute grows with <b>n²</b> (double the context → 4× the attention work) and the KV cache grows with <b>n</b> (every past token kept forever). Expensive for very long contexts.</p>
+  <p><b>Sliding-window attention (SWA):</b> each token attends only to the <b>last W tokens</b> (up to and including itself; a decoder never looks ahead). Token 100 with W = 3 looks at 98, 99, 100.</p>
+  <svg class="fig" viewBox="0 0 680 300" role="img" aria-label="Full attention: each token attends to all earlier tokens, a growing triangle. Sliding window of 3: each token attends to itself and the two before it, a fixed band."><text x="157" y="32" font-size="15" font-weight="700" text-anchor="middle">Full attention</text><text x="487" y="32" font-size="15" font-weight="700" text-anchor="middle">Sliding window (W = 3)</text><rect x="70" y="60" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="92" y="60" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="114" y="60" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="136" y="60" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="158" y="60" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="180" y="60" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="202" y="60" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="224" y="60" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="70" y="82" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="92" y="82" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="114" y="82" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="136" y="82" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="158" y="82" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="180" y="82" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="202" y="82" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="224" y="82" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="70" y="104" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="92" y="104" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="114" y="104" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="136" y="104" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="158" y="104" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="180" y="104" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="202" y="104" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="224" y="104" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="70" y="126" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="92" y="126" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="114" y="126" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="136" y="126" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="158" y="126" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="180" y="126" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="202" y="126" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="224" y="126" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="70" y="148" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="92" y="148" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="114" y="148" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="136" y="148" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="158" y="148" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="180" y="148" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="202" y="148" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="224" y="148" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="70" y="170" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="92" y="170" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="114" y="170" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="136" y="170" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="158" y="170" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="180" y="170" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="202" y="170" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="224" y="170" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="70" y="192" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="92" y="192" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="114" y="192" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="136" y="192" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="158" y="192" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="180" y="192" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="202" y="192" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="224" y="192" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="70" y="214" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="92" y="214" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="114" y="214" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="136" y="214" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="158" y="214" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="180" y="214" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="202" y="214" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="224" y="214" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="400" y="60" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="422" y="60" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="444" y="60" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="466" y="60" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="488" y="60" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="510" y="60" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="532" y="60" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="554" y="60" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="400" y="82" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="422" y="82" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="444" y="82" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="466" y="82" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="488" y="82" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="510" y="82" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="532" y="82" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="554" y="82" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="400" y="104" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="422" y="104" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="444" y="104" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="466" y="104" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="488" y="104" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="510" y="104" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="532" y="104" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="554" y="104" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="400" y="126" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="422" y="126" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="444" y="126" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="466" y="126" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="488" y="126" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="510" y="126" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="532" y="126" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="554" y="126" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="400" y="148" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="422" y="148" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="444" y="148" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="466" y="148" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="488" y="148" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="510" y="148" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="532" y="148" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="554" y="148" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="400" y="170" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="422" y="170" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="444" y="170" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="466" y="170" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="488" y="170" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="510" y="170" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="532" y="170" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="554" y="170" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="400" y="192" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="422" y="192" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="444" y="192" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="466" y="192" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="488" y="192" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="510" y="192" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="532" y="192" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="554" y="192" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="400" y="214" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="422" y="214" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="444" y="214" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="466" y="214" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="488" y="214" width="20" height="20" rx="2" fill="var(--line)" opacity="0.6"/><rect x="510" y="214" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="532" y="214" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><rect x="554" y="214" width="20" height="20" rx="2" fill="var(--violet)" opacity="0.85"/><text class="mut" x="157" y="262" font-size="13" text-anchor="middle">grows with context</text><text class="mut" x="487" y="262" font-size="13" text-anchor="middle">fixed band: cost per token stays W</text><text class="mut" x="340" y="288" font-size="13" text-anchor="middle">Each row = one token · filled = the tokens it attends to</text></svg>
+  <ul>
+    <li><b>Compute:</b> n × W instead of n². Double the context → only double the work.</li>
+    <li><b>KV cache:</b> only the last W tokens are needed for that layer; older ones can be dropped.</li>
+  </ul>
+  <p><b>Is far-away information lost?</b> Not entirely. It travels <b>through the layers</b>:</p>
+<pre>layer 1: a token sees W back
+layer 2: it sees tokens that each saw W back  → ~2W back
+layer L:                                      → ~L × W back</pre>
+  <p>But that's <b>indirect and weak</b> (passed hand to hand). For a precise fact from far back, it's worse than looking directly.</p>
+
+  <h4 style="margin:22px 0 6px">The current standard: interleave local and full layers</h4>
+<pre>SWA, SWA, SWA, FULL, SWA, SWA, SWA, FULL, ...</pre>
+  <ul>
+    <li><b>Most layers: sliding window</b> (cheap, small cache), with RoPE, for <b>local detail</b>.</li>
+    <li><b>Every few layers: full attention</b>, for <b>long-range</b> connections (Cohere Command A: every 4th layer).</li>
+    <li>Cohere Command A's full layers use <b>no position embedding (NoPE)</b>: distance is handled by RoPE in the local layers; the global layers just find <b>relevant content anywhere</b>. That also sidesteps RoPE's long-context problems.</li>
+    <li>Who: Cohere Command A, LLaMA 4, Gemma 3/4, OLMo 3, Qwen 3.5 all use some local + global mix.</li>
+  </ul>
+  <div class="scroll">
+  <table>
+    <tr><th>Hyperparameter</th><th>What it controls</th></tr>
+    <tr><td><b>Window size W</b></td><td>how far back each sliding-window layer looks (thousands of tokens; Mistral 7B: 4,096)</td></tr>
+    <tr><td><b>The mix</b></td><td>how many local layers per full layer (e.g. 3:1)</td></tr>
+  </table>
+  </div>
+  <p class="caption">Both trade cost against how much far-away context the model can use directly.</p>
+
+  <h4 style="margin:22px 0 6px">Training and inference: both benefit (unlike GQA)</h4>
+  <ul>
+    <li><b>Training:</b> attention costs n × W instead of n² in the SWA layers. Matters for <b>long sequences</b> (128K tokens with W = 4K → ~32× less attention work in those layers). No saving if the sequence is shorter than W.</li>
+    <li><b>Inference:</b> KV cache <b>capped at W tokens</b> for SWA layers, and each new token reads only W cached k, v → less memory, faster generation.</li>
+  </ul>
+  <div class="scroll">
+  <table>
+    <tr><th></th><th>Training</th><th>Inference</th></tr>
+    <tr><td><b>GQA</b></td><td>tiny saving (slightly smaller K, V matrices)</td><td>big: smaller cache <b>per token</b></td></tr>
+    <tr><td><b>Sliding window</b></td><td>big saving <b>for long sequences</b> (n·W vs n²)</td><td>big: cache capped at <b>W tokens</b>, less to read</td></tr>
+  </table>
+  </div>
+  <div class="callout good"><b>Used together:</b> GQA shrinks the cache <b>per token</b>; the sliding window limits <b>how many tokens</b> are cached.</div>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: Attention variants</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 10 questions.</p>
+
+<h4>KV cache</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What is the KV cache, and what exactly does it save?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>During generation, each new token needs to attend to the keys and values of all previous tokens. The KV cache stores every token's k and v for every layer after they're computed once. Each step then processes only the new token (its q, k, v projections and FFN), instead of re-running the whole model over the prefix. That saves a factor of t (the prefix length) in the big matmuls.</p>
+    <p><b>Strong candidates also mention:</b> the q · k dot products for the new token against all cached keys still happen; the cache removes recomputation, not attention.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Why can we cache keys and values but not queries? Why is caching valid at all?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Valid because of the causal mask: a token never attends to later tokens, so its k and v (in every layer) depend only on earlier tokens and never change. Queries aren't cached because only the newest token needs to ask "what should I attend to?"; old queries are never used again.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Estimate the KV cache size for a sequence, and explain why decoding is memory-bound even with a cache.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Size = 2 × layers × (KV heads × head_dim) × tokens × bytes. For a 70B-style model with full MHA (80 layers, 8192 dims, bf16): ~2.6 MB per token, ~10.7 GB for 4K tokens. Each decoding step does a small amount of math (one query against the cache) but must read the whole cache and the weights from memory, so arithmetic intensity is low. A large cache also limits batch size, which is the main lever for raising intensity.</p>
+  </div></details>
+</div>
+
+<h4>MQA and GQA</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Explain MHA, MQA and GQA. What changes, and what stays the same?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>All keep one query per head. MHA: one key/value head per query head. MQA: all query heads share one key/value head. GQA: query heads are split into groups, and each group shares one key/value head. In matrix terms, W_Q is unchanged; W_K and W_V become narrower (G head-slices instead of one per query head).</p>
+    <p><b>Strong candidates also mention:</b> MQA has a small quality cost; GQA recovers almost all of it while keeping most of the cache saving, so GQA is the standard.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> LLaMA 2 70B has 64 query heads and 8 KV heads. How much smaller is its KV cache than with full multi-head attention?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>8× smaller (64 ÷ 8), since only key/value heads are cached. Roughly 2.6 MB → 0.33 MB per token, or 10.7 GB → 1.3 GB for a 4K context.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Does GQA make training much cheaper? Why or why not?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Not much. Its main benefit is a smaller KV cache, which only exists during generation. In training, all tokens are processed in parallel, so there's no cache; the saving is just the narrower W_K and W_V. Per layer that's about 4d² → 2.5d² for attention, while the FFN stays 8d², so total parameters drop only ~12% (12d² → 10.5d²). Most parameters are in the FFN.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Why does a smaller KV cache speed up generation in two separate ways?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>(1) Less data to read from memory at every step, and memory reads are the bottleneck in decoding. (2) Each sequence takes less GPU memory, so more sequences fit in a batch; batching reuses each loaded weight for more tokens, raising arithmetic intensity.</p>
+    <p><b>Strong candidates also mention:</b> other cache-shrinking methods: MLA (DeepSeek's latent compression), quantizing the cache to fp8/int8, and sliding-window attention for some layers.</p>
+  </div></details>
+</div>
+
+<h4>Sliding-window attention</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What is sliding-window attention, and what does it save?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Each token attends only to the last W tokens instead of all previous ones. Attention compute drops from n² to n·W, and the layer's KV cache is capped at W tokens. Information from further back still reaches a token indirectly through stacked layers (~L·W), but only weakly.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Why do modern models interleave sliding-window and full-attention layers instead of using only one kind?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Only full attention is expensive at long context (n² compute, cache grows with n). Only sliding windows lose direct access to far-away information. Interleaving (e.g. 3 local : 1 full) keeps most layers cheap while a few layers can still look anywhere. Some models (Cohere Command A) drop position embeddings in the full layers (NoPE) and rely on RoPE in the local layers for distance.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Compare GQA and sliding-window attention: which helps training, which helps inference, and how do they combine?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>GQA mainly helps inference: it shrinks the KV cache per token; training savings are small. Sliding windows help both: training attention costs n·W instead of n² for long sequences, and at inference the cache is capped at W tokens. Combined, GQA reduces the size per cached token and the window reduces the number of cached tokens.</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <a href="stability.html"><small>← Previous</small>Stability tricks</a>
+  <a class="next" href="story.html"><small>Next →</small>★ The whole story: one token through a modern LLM</a>
+</nav>
+
+</div>
+</body>
+</html>

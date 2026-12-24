@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CS336 Study Notes</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>CS336 — Study Notes</h1>
+  <p>Stanford "Language Modeling from Scratch" · Assignment → Topic → Subtopic · each subtopic ends with interview questions</p>
+</header>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">Cheat sheet: does each concept save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td colspan="6" style="background:var(--bg);font-weight:700;color:var(--muted);text-transform:uppercase;font-size:12px;letter-spacing:.05em">Lecture 2 · Resource accounting</td></tr><tr><td><b><a href="lectures/lec02/resource-accounting.html">Resource accounting (6·N·D, bytes per param)</a></b></td><td>estimate before you run</td><td>📏 time</td><td>📏 what fits</td><td>—</td><td>—</td></tr><tr><td><b><a href="lectures/lec02/number-formats.html">bf16 instead of fp32</a></b></td><td>efficiency</td><td>✅ faster math, half the data</td><td>✅ half the bytes</td><td>✅ faster</td><td>✅ half the bytes</td></tr><tr><td><b><a href="lectures/lec02/number-formats.html">Mixed precision (fp32 master + Adam state)</a></b></td><td>stability of updates</td><td>✅ heavy math in bf16</td><td>✅ bf16 activations (params ~same as fp32)</td><td>—</td><td>—</td></tr><tr><td><b><a href="lectures/lec02/number-formats.html">fp8 / fp4 (with scale factors)</a></b></td><td>efficiency</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td></tr><tr><td><b><a href="lectures/lec02/flops-6nd.html">FLOPs, 6·N·D, MFU</a></b></td><td>estimate compute</td><td>📏 6 × params × tokens</td><td>—</td><td>📏 ~2 × params per token</td><td>—</td></tr><tr><td><b><a href="lectures/lec02/arithmetic-intensity.html">Arithmetic intensity / roofline</a></b></td><td>explain memory-bound vs compute-bound</td><td>📏</td><td>—</td><td>📏</td><td>—</td></tr><tr><td><b><a href="lectures/lec02/arithmetic-intensity.html">Kernel fusion</a></b></td><td>less memory traffic</td><td>✅ faster (fewer memory trips)</td><td>➖</td><td>✅ faster</td><td>➖</td></tr><tr><td><b><a href="lectures/lec02/arithmetic-intensity.html">Batching at inference</a></b></td><td>raise intensity</td><td>—</td><td>—</td><td>✅ more tokens per weight read</td><td>❌ more KV cache</td></tr><tr><td><b><a href="lectures/lec02/training-memory.html">Memory per parameter + activations</a></b></td><td>estimate what fits</td><td>—</td><td>📏 ~12–16 B/param + activations</td><td>—</td><td>—</td></tr><tr><td><b><a href="lectures/lec02/memory-tricks.html">Gradient accumulation</a></b></td><td>fit a big batch</td><td>➖ same FLOPs (slower wall-clock)</td><td>✅ activations ÷ micro-batches</td><td>—</td><td>—</td></tr><tr><td><b><a href="lectures/lec02/memory-tricks.html">Activation checkpointing</a></b></td><td>fit long / deep models</td><td>❌ ~+33% (6 → 8 × N × D)</td><td>✅ activations grow with √L</td><td>—</td><td>—</td></tr><tr><td colspan="6" style="background:var(--bg);font-weight:700;color:var(--muted);text-transform:uppercase;font-size:12px;letter-spacing:.05em">Lecture 3 · Architecture</td></tr><tr><td><b><a href="lectures/lec03/normalization.html">Pre-norm</a></b></td><td>stability</td><td>➖</td><td>➖</td><td>➖</td><td>➖</td></tr><tr><td><b><a href="lectures/lec03/normalization.html">RMSNorm (vs LayerNorm)</a></b></td><td>efficiency</td><td>✅ less memory traffic</td><td>✅ small (no β)</td><td>✅</td><td>✅ small</td></tr><tr><td><b><a href="lectures/lec03/normalization.html">No bias terms</a></b></td><td>efficiency + stability</td><td>✅ small</td><td>✅ small</td><td>✅ small</td><td>✅ small</td></tr><tr><td><b><a href="lectures/lec03/activations.html">SwiGLU with d_ff = 8/3</a></b></td><td>quality</td><td>➖ same FLOPs (8/3 rule)</td><td>➖ same params</td><td>➖</td><td>➖</td></tr><tr><td><b><a href="lectures/lec03/position-embeddings.html">RoPE (vs added sine/learned PE)</a></b></td><td>quality: relative position</td><td>➖ a few multiplies</td><td>➖ no parameters</td><td>➖</td><td>➖</td></tr><tr><td><b><a href="lectures/lec03/hyperparameters.html">Heads: num_heads × head_dim = d_model</a></b></td><td>more attention views</td><td>➖</td><td>➖</td><td>➖</td><td>➖</td></tr><tr><td><b><a href="lectures/lec03/hyperparameters.html">Deep vs wide (aspect ratio 100–200)</a></b></td><td>fit the hardware</td><td>✅ wider = bigger matmuls</td><td>➖</td><td>❌ deeper = more latency</td><td>➖</td></tr><tr><td><b><a href="lectures/lec03/hyperparameters.html">Bigger vocabulary</a></b></td><td>multilingual, shorter sequences</td><td>✅ fewer tokens per text</td><td>❌ bigger embedding/output</td><td>✅ fewer tokens</td><td>❌ bigger embedding/output</td></tr><tr><td><b><a href="lectures/lec03/hyperparameters.html">No dropout</a></b></td><td>efficiency (no overfitting anyway)</td><td>✅ small</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b><a href="lectures/lec03/hyperparameters.html">Weight decay</a></b></td><td>optimization (lower final loss)</td><td>➖</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b><a href="lectures/lec03/stability.html">z-loss</a></b></td><td>stability</td><td>➖ tiny extra</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b><a href="lectures/lec03/stability.html">QK-norm</a></b></td><td>stability</td><td>➖ tiny extra</td><td>➖</td><td>➖ tiny extra</td><td>➖</td></tr><tr><td><b><a href="lectures/lec03/attention-variants.html">KV cache</a></b></td><td>no recomputation</td><td>—</td><td>—</td><td>✅ huge (×t fewer FLOPs)</td><td>❌ stores k, v for every token</td></tr><tr><td><b><a href="lectures/lec03/attention-variants.html">GQA / MQA</a></b></td><td>smaller KV cache</td><td>✅ small (~12%)</td><td>✅ small</td><td>✅ less cache to read</td><td>✅ cache ÷ (query/KV heads)</td></tr><tr><td><b><a href="lectures/lec03/attention-variants.html">Sliding window + some full layers</a></b></td><td>cheaper long context</td><td>✅ n·W instead of n² (long seqs)</td><td>✅ smaller attention activations</td><td>✅ read only W tokens</td><td>✅ cache capped at W</td></tr><tr><td colspan="6" style="background:var(--bg);font-weight:700;color:var(--muted);text-transform:uppercase;font-size:12px;letter-spacing:.05em">Lecture 4 · Attention alternatives and MoE</td></tr><tr><td><b><a href="lectures/lec04/attention-alternatives.html">Linear attention / Mamba-2 / Gated DeltaNet</a></b></td><td>linear-cost attention</td><td>✅ n instead of n²</td><td>✅</td><td>✅ constant per token</td><td>✅ fixed-size state</td></tr><tr><td><b><a href="lectures/lec04/attention-alternatives.html">Hybrids (e.g. 3:1 or 7:1)</a></b></td><td>keep recall, most layers cheap</td><td>✅ most layers</td><td>✅ most layers</td><td>✅ most layers</td><td>✅ most layers</td></tr><tr><td><b><a href="lectures/lec04/attention-alternatives.html">Sparse attention (DSA)</a></b></td><td>attend only to chosen tokens</td><td>✅ long context</td><td>➖</td><td>✅ long context</td><td>➖ still caches all keys</td></tr><tr><td><b><a href="lectures/lec04/moe-basics.html">Mixture of experts (MoE)</a></b></td><td>more parameters, same FLOPs</td><td>✅ scales with active params</td><td>❌ all experts + communication</td><td>✅ like the active model</td><td>❌ all experts loaded</td></tr><tr><td><b><a href="lectures/lec04/moe-routing.html">Router (top-k, token choice)</a></b></td><td>choose experts per token</td><td>➖ tiny (experts × d_model per token)</td><td>➖ tiny</td><td>➖ tiny</td><td>➖ tiny</td></tr><tr><td><b><a href="lectures/lec04/moe-routing.html">Fine-grained experts</a></b></td><td>finer specialization</td><td>➖ same (if active size kept)</td><td>➖ same</td><td>➖ same</td><td>➖ same</td></tr><tr><td><b><a href="lectures/lec04/moe-routing.html">Shared experts</a></b></td><td>common knowledge, less redundancy</td><td>➖ part of active compute</td><td>➖</td><td>➖</td><td>➖</td></tr><tr><td><b><a href="lectures/lec04/moe-training.html">Balancing loss (f × P)</a></b></td><td>even expert use</td><td>✅ no idle / overloaded GPUs</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b><a href="lectures/lec04/moe-training.html">Aux-loss-free bias (DeepSeek V3)</a></b></td><td>balance without hurting quality</td><td>✅ same, no competing loss</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b><a href="lectures/lec04/moe-training.html">Router in fp32 + router z-loss</a></b></td><td>stability</td><td>➖ tiny extra</td><td>➖ tiny extra</td><td>➖</td><td>➖</td></tr><tr><td><b><a href="lectures/lec04/moe-training.html">Upcycling a dense model</a></b></td><td>cheap MoE start</td><td>✅ reuses dense pretraining</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b><a href="lectures/lec04/moe-training.html">Freeze experts when fine-tuning</a></b></td><td>avoid overfitting</td><td>✅ fewer params to update</td><td>✅ no grads / Adam state for experts</td><td>—</td><td>—</td></tr><tr><td><b><a href="lectures/lec04/moe-systems.html">Expert parallelism</a></b></td><td>fit all experts across GPUs</td><td>❌ adds all-to-all communication</td><td>✅ each GPU holds only some experts</td><td>❌ adds all-to-all communication</td><td>✅ experts split across GPUs</td></tr><tr><td><b><a href="lectures/lec04/moe-systems.html">Capacity factor + token dropping</a></b></td><td>fixed shapes, bounded load</td><td>✅ predictable, fast kernels</td><td>✅ fixed-size buffers</td><td>✅</td><td>➖</td></tr><tr><td><b><a href="lectures/lec04/moe-systems.html">MegaBlocks (block-sparse experts)</a></b></td><td>no dropping, no padding</td><td>✅ no wasted padding math</td><td>✅ no padded buffers</td><td>✅</td><td>➖</td></tr><tr><td><b><a href="lectures/lec04/moe-systems.html">Device-limited routing (DeepSeek V2)</a></b></td><td>less communication</td><td>✅ less all-to-all traffic</td><td>➖</td><td>✅ less traffic</td><td>➖</td></tr><tr><td><b><a href="lectures/lec04/moe-systems.html">Latent down-projection (Nemotron 3)</a></b></td><td>less communication</td><td>✅ smaller messages</td><td>✅ smaller experts</td><td>✅ smaller messages</td><td>✅ smaller experts</td></tr><tr><td><b><a href="lectures/lec04/moe-systems.html">MLA (latent KV cache)</a></b></td><td>smaller KV cache</td><td>➖ about the same</td><td>➖ about the same</td><td>❌ slightly more (extra projections)</td><td>✅ much smaller KV cache</td></tr><tr><td><b><a href="lectures/lec04/moe-systems.html">MTP (multi-token prediction)</a></b></td><td>denser signal, plan ahead</td><td>❌ a bit more (extra block)</td><td>❌ a bit more</td><td>✅ faster if used for drafting</td><td>➖ small extra module</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+<nav class="toc">
+  <b>Assignments</b>
+  <a href="#a1">1 · Basics</a>
+  <span class="soon">2 · Systems</span>
+  <span class="soon">3 · Scaling</span>
+  <span class="soon">4 · Data</span>
+  <span class="soon">5 · Alignment</span>
+</nav>
+
+<!-- ================= ASSIGNMENT 1 ================= -->
+<div class="assignment" id="a1">
+  <div class="a-head">
+    <span class="a-num">Assignment 1</span>
+    <h2>Basics: building a language model from scratch</h2>
+    <div class="progress">
+      <span class="pill next">→ Tokenizer</span>
+      <span class="pill">Transformer</span>
+      <span class="pill">Training pieces</span>
+      <span class="pill">Training loop</span>
+      <span class="pill">Experiments</span>
+    </div>
+  </div>
+
+  <!-- ---- TOPIC: Tokenizer ---- -->
+  <div class="topic-group" id="a1-tokenizer">
+    <div class="t-head">
+      <span class="t-icon">🔤</span>
+      <div>
+        <h2>Tokenizer</h2>
+        <div class="t-sub">Handout §2 · turning text into integer IDs (byte-level BPE)</div>
+      </div>
+    </div>
+    <div class="sub-cards">
+      <a class="sub-card" href="a1/tokenizer/unicode-utf8.html">
+        <span class="st done">✓ Done</span>
+        <h3>Unicode &amp; UTF-8</h3>
+        <p>Code points, bits &amp; bytes, UTF-8 labels, why a 256-token base vocabulary · 📝 unicode1, unicode2 · 🎯 interview Qs</p>
+      </a>
+      <a class="sub-card" href="a1/tokenizer/bpe.html"><span class="st next">→ In progress</span><h3>BPE algorithm</h3><p>Merging frequent pairs, pre-tokenization, special tokens</p></a>
+      <a class="sub-card" href="a1/tokenizer/bpe-training.html"><span class="st done">✓ Naive version done</span><h3>BPE training</h3><p>The train_bpe algorithm step by step, traps, tests · next: make it fast on TinyStories</p></a>
+      <a class="sub-card" href="a1/tokenizer/encode-decode.html"><span class="st done">✓ Done</span><h3>Encode / decode</h3><p>The Tokenizer class: merges by rank, special tokens, decode · 📝 tokenizer · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="a1/tokenizer/tokenizers-in-practice.html"><span class="st next">Background</span><h3>Beyond BPE</h3><p>WordPiece, Unigram, token quirks in LLMs, byte models · 🎯 interview Qs</p></a>
+      <div class="sub-card"><span class="st todo">Later</span><h3>Tokenizer experiments</h3><p>Compression ratio, throughput</p></div>
+    </div>
+  </div>
+  <!-- add next Assignment 1 topic-group (Transformer) here -->
+
+  <div class="a-locked">🧠 Transformer · ⚙️ Training pieces · 🔁 Training loop · 🧪 Experiments (not started)</div>
+</div>
+
+<!-- add Assignment 2 here -->
+
+<!-- ================= LECTURES ================= -->
+<div class="assignment" id="lectures">
+  <div class="a-head">
+    <span class="a-num">Lectures</span>
+    <h2>Lecture notes</h2>
+  </div>
+
+  <!-- ---- LECTURE 2 ---- -->
+  <div class="topic-group" id="lec02">
+    <div class="t-head">
+      <span class="t-icon">🧮</span>
+      <div>
+        <h2>Lecture 2: Resource accounting</h2>
+        <div class="t-sub">Memory and compute accounting for training</div>
+      </div>
+    </div>
+    <div class="sub-cards">
+      <a class="sub-card" href="lectures/lec02/resource-accounting.html"><span class="st done">✓ Done</span><h3>1 · The big idea: resource accounting</h3><p>Compute vs memory, the two napkin formulas · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec02/number-formats.html"><span class="st done">✓ Done</span><h3>2 · Number formats and mixed precision</h3><p>Exponent vs mantissa, fp32 / fp16 / bf16, why mixed precision · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec02/flops-6nd.html"><span class="st done">✓ Done</span><h3>3 · FLOPs, the 6 rule and MFU</h3><p>Matmul cost, backprop as 2 matmuls per layer, 6 × tokens × params, MFU · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec02/arithmetic-intensity.html"><span class="st done">✓ Done</span><h3>4 · Arithmetic intensity</h3><p>Memory-bound vs compute-bound, roofline, batching for inference, kernel fusion · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec02/training-memory.html"><span class="st done">✓ Done</span><h3>5 · Training memory</h3><p>Formats, mixed precision, weights + grads + Adam m/v, activations · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec02/memory-tricks.html"><span class="st done">✓ Done</span><h3>6 · Cutting activation memory</h3><p>Gradient accumulation, activation checkpointing (√L) · 🎯 interview Qs</p></a>
+      <!-- add Lecture 2 subtopic cards here -->
+    </div>
+  </div>
+
+  <!-- ---- LECTURE 3 ---- -->
+  <div class="topic-group" id="lec03">
+    <div class="t-head">
+      <span class="t-icon">🏗️</span>
+      <div>
+        <h2>Lecture 3: Architecture and hyperparameters</h2>
+        <div class="t-sub">What modern LLMs share (pre-norm + RMSNorm + RoPE + SwiGLU + no biases), what still varies, and why</div>
+      </div>
+    </div>
+    <div class="sub-cards">
+      <!-- add Lecture 3 subtopic cards here -->
+      <a class="sub-card" href="lectures/lec03/normalization.html"><span class="st done">✓ Done</span><h3>1 · Normalization</h3><p>Pre-norm vs post-norm, LayerNorm vs RMSNorm, dropping biases · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec03/activations.html"><span class="st done">✓ Done</span><h3>2 · Activations and gating</h3><p>ReLU → Swish/GeLU → SwiGLU, the gate as a volume knob, 4× and 8/3 rules · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec03/position-embeddings.html"><span class="st done">✓ Done</span><h3>3 · Position embeddings</h3><p>Sine PE as clock hands, its cross-term problem, RoPE step by step and why it gives distance · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec03/hyperparameters.html"><span class="st done">✓ Done</span><h3>4 · Hyperparameters</h3><p>FFN width, heads, deep vs wide, vocabulary, dropout and weight decay · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec03/stability.html"><span class="st done">✓ Done</span><h3>5 · Stability tricks</h3><p>Why softmax blows up, z-loss, QK-norm, all the norms in a block · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec03/attention-variants.html"><span class="st done">✓ Done</span><h3>6 · Attention variants</h3><p>KV cache, GQA (inference win), sliding window + full layers (train and inference) · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec03/story.html"><span class="st done">★ Read this last</span><h3>★ The whole story</h3><p>One token through a modern LLM: every piece in order, how they work together, problem → fix table · 🎯 interview Qs</p></a>
+    </div>
+  </div>
+
+  <!-- ---- LECTURE 4 ---- -->
+  <div class="topic-group" id="lec04">
+    <div class="t-head">
+      <span class="t-icon">🔀</span>
+      <div>
+        <h2>Lecture 4: Attention alternatives and mixtures of experts</h2>
+        <div class="t-sub">Beating attention's n² cost (linear attention, Mamba, hybrids, sparse attention) and getting more parameters for the same compute (MoE)</div>
+      </div>
+    </div>
+    <div class="sub-cards">
+      <!-- add Lecture 4 subtopic cards here -->
+      <a class="sub-card" href="lectures/lec04/attention-alternatives.html"><span class="st done">✓ Done</span><h3>1 · Attention alternatives (short)</h3><p>Linear attention, Mamba-2 / Gated DeltaNet, hybrids, sparse attention: interview level · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec04/moe-basics.html"><span class="st done">✓ Done</span><h3>2 · MoE: what and why</h3><p>Experts + router, total vs active params, compute vs memory, why popular, why it took so long · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec04/moe-routing.html"><span class="st done">✓ Done</span><h3>3 · Routing and expert design</h3><p>Top-k router, where the saving is, fine-grained and shared experts, why not 10K experts · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec04/moe-training.html"><span class="st done">✓ Done</span><h3>4 · Training MoEs</h3><p>No gradient for the pick, MoE backward, rich-get-richer, balancing loss (f × P), DeepSeek V3 bias, stability, upcycling · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec04/moe-systems.html"><span class="st done">✓ Done</span><h3>5 · Systems and DeepSeek V3</h3><p>Expert parallelism, all-to-all, token dropping, MegaBlocks, DeepSeek MoE V1→V3, MLA, multi-token prediction · 🎯 interview Qs</p></a>
+      <a class="sub-card" href="lectures/lec04/story.html"><span class="st done">★ Read this last</span><h3>★ The whole story</h3><p>Two pressures (long context, more parameters), cheaper attention, MoE and its chain of problems, DeepSeek V3 vs Qwen3.6, four threads · 🎯 interview Qs</p></a>
+    </div>
+  </div>
+</div>
+
+<footer>Structure: Assignment → Topic → Subtopic pages</footer>
+</div>
+</body>
+</html>

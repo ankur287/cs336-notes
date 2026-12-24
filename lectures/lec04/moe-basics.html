@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mixture of experts: what and why</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  pre .c { color: var(--muted); }
+  .fig { width: 100%; max-width: 680px; display: block; margin: 14px auto 6px; }
+  .fig text { font-family: inherit; fill: var(--ink); }
+  .fig .mut { fill: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec04">🔀 Lecture 4: Attention alternatives and MoE</a><span class="sep">›</span>
+  <span>MoE: what and why</span>
+</nav>
+
+<section class="topic" id="lec04-moe">
+  <span class="tag">Lecture 4 · Part B · 2</span>
+  <h2>Mixture of experts: what it is and why</h2>
+  <div class="date">Written Dec 2026 · concepts over exact numbers</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li>MoE replaces the one FFN in each block with <b>many expert FFNs + a small router</b>. Each token goes through only its <b>top-k</b> experts (e.g. 2 of 8). Attention is unchanged.</li>
+      <li><b>Total parameters</b> (what it stores/knows) grow with the number of experts. <b>Active parameters</b> (compute per token) grow only with k.</li>
+      <li>Saves <b>compute</b> in training and inference, but <b>memory</b> still scales with <b>total</b> parameters (all experts must be held).</li>
+      <li><b>Why popular:</b> more parameters at the same FLOPs = better model, faster to train, competitive with dense, experts spread across GPUs.</li>
+      <li><b>Why it took so long:</b> complex infrastructure (sending tokens between GPUs), the top-k choice has no gradient (tricky, unstable training), and load imbalance.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>Mixture of experts (MoE)</b></td><td>more parameters, same FLOPs</td><td>✅ scales with active params</td><td>❌ all experts + communication</td><td>✅ like the active model</td><td>❌ all experts loaded</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#idea">1 · The idea</a>
+    <a href="#active">2 · Total vs active</a>
+    <a href="#where">3 · Compute vs memory</a>
+    <a href="#why">4 · Why popular</a>
+    <a href="#slow">5 · Why it took so long</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="idea"><span class="num">1</span>The idea</h3>
+  <p><b>Normal block:</b> attention, then <b>one FFN</b>. Every token goes through that same FFN, using all its weights.</p>
+  <p><b>MoE:</b> replace that one FFN with many FFNs ("<b>experts</b>") and a small <b>router</b>:</p>
+  <ul>
+    <li>Say <b>8 expert FFNs</b>, each a normal FFN.</li>
+    <li>The router looks at each token and picks its <b>top 2</b> experts, with a score for each.</li>
+    <li>The token goes <b>only through those 2</b>; their outputs are combined using the router's scores.</li>
+    <li>The other 6 experts are <b>skipped</b> for that token. (A different token may pick different experts.)</li>
+  </ul>
+  <svg class="fig" viewBox="0 0 680 300" role="img" aria-label="Dense: a token goes through one FFN. MoE: a router sends the token to its top 2 of 8 experts; the other 6 are skipped; outputs combined with router weights."><defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs><text x="110" y="28" font-size="15" font-weight="700" text-anchor="middle">Dense (normal)</text><text x="110" y="70" font-size="14" font-weight="700" text-anchor="middle">token</text><line x1="110" y1="78" x2="110" y2="116" stroke="var(--muted)" stroke-width="1.3" fill="none" marker-end="url(#ah)"/><rect x="50" y="118" width="120" height="58" rx="8" fill="var(--violet-soft)" stroke="var(--violet)"/><text x="110" y="143" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--violet)">One FFN</text><text x="110" y="162" font-size="12.5" text-anchor="middle" style="fill:var(--violet)">all weights used</text><line x1="110" y1="176" x2="110" y2="214" stroke="var(--muted)" stroke-width="1.3" fill="none" marker-end="url(#ah)"/><text x="110" y="234" font-size="14" font-weight="700" text-anchor="middle">output</text><line x1="230" y1="40" x2="230" y2="270" stroke="var(--line)" stroke-dasharray="4 4"/><text x="455" y="28" font-size="15" font-weight="700" text-anchor="middle">MoE (8 experts, top 2)</text><text x="455" y="58" font-size="14" font-weight="700" text-anchor="middle">token</text><line x1="455" y1="64" x2="455" y2="76" stroke="var(--muted)" stroke-width="1.3" fill="none" marker-end="url(#ah)"/><rect x="395" y="78" width="120" height="30" rx="8" fill="var(--amber-soft)" stroke="var(--amber)"/><text x="455" y="98" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--amber)">Router</text><rect x="262" y="150" width="40" height="44" rx="6" fill="var(--bg)" stroke="var(--line)" opacity="0.7"/><text class="mut" x="282" y="177" font-size="13" text-anchor="middle">E1</text><rect x="312" y="150" width="40" height="44" rx="6" fill="var(--bg)" stroke="var(--line)" opacity="0.7"/><text class="mut" x="332" y="177" font-size="13" text-anchor="middle">E2</text><rect x="362" y="150" width="40" height="44" rx="6" fill="var(--violet-soft)" stroke="var(--violet)" stroke-width="1.5"/><text x="382" y="177" font-size="13" font-weight="700" text-anchor="middle" style="fill:var(--violet)">E3</text><rect x="412" y="150" width="40" height="44" rx="6" fill="var(--bg)" stroke="var(--line)" opacity="0.7"/><text class="mut" x="432" y="177" font-size="13" text-anchor="middle">E4</text><rect x="462" y="150" width="40" height="44" rx="6" fill="var(--bg)" stroke="var(--line)" opacity="0.7"/><text class="mut" x="482" y="177" font-size="13" text-anchor="middle">E5</text><rect x="512" y="150" width="40" height="44" rx="6" fill="var(--violet-soft)" stroke="var(--violet)" stroke-width="1.5"/><text x="532" y="177" font-size="13" font-weight="700" text-anchor="middle" style="fill:var(--violet)">E6</text><rect x="562" y="150" width="40" height="44" rx="6" fill="var(--bg)" stroke="var(--line)" opacity="0.7"/><text class="mut" x="582" y="177" font-size="13" text-anchor="middle">E7</text><rect x="612" y="150" width="40" height="44" rx="6" fill="var(--bg)" stroke="var(--line)" opacity="0.7"/><text class="mut" x="632" y="177" font-size="13" text-anchor="middle">E8</text><path d="M430 108 L382 148" stroke="var(--amber)" stroke-width="1.6" fill="none" marker-end="url(#ah)"/><path d="M480 108 L532 148" stroke="var(--amber)" stroke-width="1.6" fill="none" marker-end="url(#ah)"/><text x="396" y="130" font-size="13" text-anchor="end" style="fill:var(--amber)" font-weight="700">0.7</text><text x="516" y="130" font-size="13" style="fill:var(--amber)" font-weight="700">0.3</text><path d="M382 194 L440 230" stroke="var(--muted)" stroke-width="1.3" fill="none" marker-end="url(#ah)"/><path d="M532 194 L470 230" stroke="var(--muted)" stroke-width="1.3" fill="none" marker-end="url(#ah)"/><text x="455" y="250" font-size="14" font-weight="700" text-anchor="middle">0.7 × E3 + 0.3 × E6</text><text class="mut" x="455" y="280" font-size="13" text-anchor="middle">grey experts are skipped for this token</text></svg>
+  <p class="caption">Usually only the FFN becomes experts; attention stays as it is.</p>
+
+  <h3 id="active"><span class="num">2</span>Total vs active parameters</h3>
+  <ul>
+    <li><b>Total parameters</b> = all 8 experts → how much the model can <b>store and know</b>.</li>
+    <li><b>Active parameters</b> = the 2 experts a token actually uses → how much <b>compute each token costs</b>.</li>
+  </ul>
+<pre>Dense FFN:        store 1 FFN,  use 1 FFN per token
+MoE (8, top 2):   store 8 FFNs, use 2 FFNs per token
+                  → 8× the FFN parameters, only 2× the FFN compute
+
+<span class="c">Mixtral 8×7B:</span>
+total parameters:   ~47B    <span class="c">(what it stores)</span>
+active per token:   ~13B    <span class="c">(what it computes: runs at about the speed of a 13B dense model)</span></pre>
+  <div class="callout good"><b>The point:</b> add more experts and the model gets bigger <b>without</b> getting more expensive per token. At the same compute, more parameters gives a better model.</div>
+
+  <h3 id="where"><span class="num">3</span>Training or inference? Compute, not memory</h3>
+  <ul>
+    <li><b>Training:</b> FLOPs ≈ 6 × <b>active</b> params × tokens (Lecture 2's 6ND with active params). Same compute budget → much bigger model → reaches a given quality faster. But weights + gradients + Adam state for <b>every</b> expert (~16 bytes × <b>total</b> params) → many GPUs, plus <b>communication</b> (tokens sent to the GPU holding their experts).</li>
+    <li><b>Inference:</b> compute per token ≈ 2 × <b>active</b> params → runs like a small model. But <b>all</b> experts must be loaded, since any token may pick any expert (Mixtral needs memory for 47B, not 13B). Best for large-scale serving with big batches, less ideal on one small GPU.</li>
+  </ul>
+  <div class="scroll">
+  <table>
+    <tr><th></th><th>Compute</th><th>Memory</th></tr>
+    <tr><td><b>Training</b></td><td>✅ like the small (active) model</td><td>❌ like the big (total) model, plus communication</td></tr>
+    <tr><td><b>Inference</b></td><td>✅ like the small (active) model</td><td>❌ like the big (total) model</td></tr>
+  </table>
+  </div>
+
+  <h3 id="why"><span class="num">4</span>Why MoE has become so popular</h3>
+  <ol>
+    <li><b>Same compute, more parameters, better model.</b> At fixed compute per token, adding experts keeps lowering the loss.</li>
+    <li><b>Faster to train.</b> Reaches a given quality with less training compute than a dense model (e.g. OLMoE).</li>
+    <li><b>Competitive with dense models</b> that use the same compute per token.</li>
+    <li><b>Spreads nicely across GPUs.</b> Each expert is a separate FFN, so different experts can live on different GPUs (<b>expert parallelism</b>).</li>
+  </ol>
+  <p><b>Who uses it:</b> most of the strongest open models: DeepSeek V3 (671B total, 37B active), Mixtral, Qwen's MoE models, LLaMA 4, gpt-oss. GPT-4 is widely rumored to be MoE.</p>
+
+  <h3 id="slow"><span class="num">5</span>Why it took so long (around since 2017)</h3>
+  <ol>
+    <li><b>Infrastructure is complex.</b> Tokens must be <b>sent to the GPU holding their expert and back</b>: lots of communication. The benefits show mostly at large, multi-machine scale.</li>
+    <li><b>Training is tricky.</b> "Pick the top 2" is a hard yes/no choice with <b>no gradient</b>, so the router can't be trained by plain backprop alone. Needs heuristics, and can be <b>unstable</b>.</li>
+    <li><b>Load imbalance.</b> If the router favours a few experts, <b>their GPUs overload while others sit idle</b>, and ignored experts never learn.</li>
+  </ol>
+  <p class="caption">These three problems are what the next pages cover: routing, training tricks and balancing, and systems.</p>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: MoE basics</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 6 questions.</p>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl easy">Easy</span> What is a mixture-of-experts layer, and which part of a Transformer does it usually replace?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>It replaces the single FFN in a block with many expert FFNs plus a small router. For each token, the router scores the experts and sends the token to its top-k (e.g. 2 of 8); their outputs are combined using the router's weights. Attention is usually left unchanged.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Explain total vs active parameters, with an example.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Total parameters are all experts' weights (the model's capacity to store knowledge). Active parameters are those used for one token (the top-k experts plus the shared parts like attention), which set the compute per token. Mixtral 8×7B: ~47B total, ~13B active, so it runs at about a 13B dense model's cost.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Does MoE save compute or memory? Answer separately for training and inference.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Compute, in both: training FLOPs ≈ 6 × active params × tokens, inference ≈ 2 × active params per token. Not memory: training must hold weights, gradients and optimizer state for all experts (scales with total params) and adds communication between GPUs; inference must keep all experts loaded since any token can pick any expert.</p>
+    <p><b>Strong candidates also mention:</b> that's why MoE suits large-cluster serving with big batches better than a single small GPU.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Why have MoE models become so popular for frontier LLMs?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>At the same compute per token, more parameters gives lower loss; MoE models reach a given quality with less training compute; they're competitive with or better than dense models of the same active size; and experts can be placed on different GPUs (expert parallelism). Most top open models (DeepSeek V3, Mixtral, Qwen MoE, LLaMA 4, gpt-oss) are MoE.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> MoE has existed since 2017. What held it back?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>Complex infrastructure: tokens must be shipped to the GPUs holding their experts and back (all-to-all communication); gains mostly appear at multi-node scale.</li>
+      <li>Training difficulty: top-k selection is discrete with no gradient, so routing needs heuristics, and training can be unstable.</li>
+      <li>Load imbalance: routers tend to favour a few experts, overloading some GPUs, idling others, and leaving experts undertrained.</li>
+    </ul>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> You have a fixed training compute budget. When would you choose an MoE over a dense model, and when not?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Choose MoE when you have many GPUs with good interconnect and want the best quality per FLOP, and when you'll serve at scale with large batches. Prefer dense when memory is the binding constraint (one or few GPUs, on-device), when you lack the infrastructure for expert parallelism and all-to-all communication, or when you'll fine-tune on small data (MoEs can overfit more).</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <a href="attention-alternatives.html"><small>← Previous</small>Attention alternatives</a>
+  <a class="next" href="moe-routing.html"><small>Next →</small>Routing and expert design</a>
+</nav>
+
+</div>
+</body>
+</html>

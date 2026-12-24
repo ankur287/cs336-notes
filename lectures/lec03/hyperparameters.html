@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hyperparameters everyone agrees on</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  pre .c { color: var(--muted); }
+  .slices { display: flex; height: 40px; border-radius: 8px; overflow: hidden; margin: 10px 0 4px; font-size: 12px; font-weight: 700; }
+  .slices span { flex: 1; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); border-right: 2px solid var(--card); }
+  .slices span:nth-child(even) { background: var(--violet-soft); color: var(--violet); }
+  .slices span:last-child { border-right: 0; }
+  .shapes { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: end; margin: 14px 0 6px; }
+  @media (max-width: 640px) { .shapes { grid-template-columns: 1fr; } }
+  .shape { text-align: center; }
+  .shape .stack { display: flex; flex-direction: column; gap: 3px; align-items: center; margin: 0 auto 8px; }
+  .shape .stack i { display: block; border-radius: 3px; background: var(--accent); opacity: .85; }
+  .shape.mid .stack i { background: var(--green); }
+  .shape b { display: block; }
+  .shape small { color: var(--muted); font-size: 13px; }
+  .pc { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 12px 0; }
+  @media (max-width: 640px) { .pc { grid-template-columns: 1fr; } }
+  .pc .panel h4 { margin: 0 0 8px; }
+  .pc ul { margin: 4px 0 10px; padding-left: 20px; }
+  .pro { color: var(--green); font-weight: 700; }
+  .con { color: var(--red); font-weight: 700; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec03">🏗️ Lecture 3: Architecture</a><span class="sep">›</span>
+  <span>Hyperparameters</span>
+</nav>
+
+<section class="topic" id="lec03-hparams">
+  <span class="tag">Lecture 3 · Architecture · 4</span>
+  <h2>Hyperparameters everyone agrees on</h2>
+  <div class="date">Written Dec 2026 · concepts over exact numbers</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li>Surprise: models mostly <b>agree</b> on these numbers, without anyone coordinating.</li>
+      <li><b>FFN width:</b> <code>d_ff = 4 × d_model</code> (8/3 with a gate). Anything from ~1× to 10× works nearly as well.</li>
+      <li><b>Heads:</b> <code>num_heads × head_dim = d_model</code>. Each head gets an equal slice, so more heads add views without adding cost.</li>
+      <li><b>Regularization:</b> dropout is gone (LLMs barely overfit). Weight decay (~0.1) stays, but as an <b>optimization aid</b>, not against overfitting.</li>
+      <li><b>Vocabulary:</b> ~30K to 50K for English-only, ~100K to 250K for multilingual. Bigger = fewer tokens per text, but bigger embedding/output layers.</li>
+      <li><b>Deep vs wide:</b> aspect ratio <code>d_model / layers</code> is usually <b>100 to 200</b> (often ~128). Quality is flat across a range of shapes, but extremes hurt, and <b>hardware decides the rest</b>.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>Heads: num_heads × head_dim = d_model</b></td><td>more attention views</td><td>➖</td><td>➖</td><td>➖</td><td>➖</td></tr><tr><td><b>Deep vs wide (aspect ratio 100–200)</b></td><td>fit the hardware</td><td>✅ wider = bigger matmuls</td><td>➖</td><td>❌ deeper = more latency</td><td>➖</td></tr><tr><td><b>Bigger vocabulary</b></td><td>multilingual, shorter sequences</td><td>✅ fewer tokens per text</td><td>❌ bigger embedding/output</td><td>✅ fewer tokens</td><td>❌ bigger embedding/output</td></tr><tr><td><b>No dropout</b></td><td>efficiency (no overfitting anyway)</td><td>✅ small</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b>Weight decay</b></td><td>optimization (lower final loss)</td><td>➖</td><td>➖</td><td>—</td><td>—</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#ffn">1 · FFN width</a>
+    <a href="#heads">2 · Heads</a>
+    <a href="#shape">3 · Deep or wide</a>
+    <a href="#vocab">4 · Vocabulary</a>
+    <a href="#reg">5 · Regularization</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="ffn"><span class="num">1</span>How wide should the FFN be? (recap)</h3>
+  <ul>
+    <li><code>d_ff = 4 × d_model</code>: a habit from the 2017 Transformer (512 → 2048).</li>
+    <li>With a gated FFN (SwiGLU): <code>d_ff = 8/3 × d_model</code>, so the extra matrix doesn't grow the model. Full story on the <a href="activations.html#s6">activations page</a>.</li>
+    <li>It's not an optimum: quality is about the same for any ratio from ~1 to 10 (Kaplan et al. 2020). T5 11B even used 64×.</li>
+  </ul>
+
+  <h3 id="heads"><span class="num">2</span>Heads: how many, and how big?</h3>
+  <p>Multi-head attention splits the work into several <b>heads</b>. Each head does its own attention, looking for a different kind of relationship, on vectors of size <code>head_dim</code>.</p>
+<pre>num_heads × head_dim = d_model          <span class="c">← the rule almost everyone follows</span>
+
+d_model = 512  →  8 heads × 64 per head = 512</pre>
+  <div class="slices"><span>head 1 · 64</span><span>head 2 · 64</span><span>head 3 · 64</span><span>head 4 · 64</span><span>head 5 · 64</span><span>head 6 · 64</span><span>head 7 · 64</span><span>head 8 · 64</span></div>
+  <p class="caption">The 512-dim vector is split into 8 equal slices. Each head works on its slice; the outputs are stuck back together into 512.</p>
+  <ul>
+    <li><b>Why:</b> more heads <b>don't add cost</b>. 8 heads of 64 cost about the same as 1 head of 512, so you get several different "views" of attention for free.</li>
+    <li><b>Not required:</b> T5 made heads 16× bigger than the slice and still worked. But most models keep a ratio of 1, and there's little evidence either way. A convention, not a law.</li>
+  </ul>
+  <div class="scroll">
+  <table>
+    <tr><th>Model</th><th>Heads × head_dim</th><th>d_model</th><th>Ratio</th></tr>
+    <tr><td>GPT-3</td><td>96 × 128</td><td>12288</td><td>1</td></tr>
+    <tr><td>LLaMA 2 (70B)</td><td>64 × 128</td><td>8192</td><td>1</td></tr>
+    <tr><td>PaLM</td><td>48 × 258</td><td>18432</td><td>1.48</td></tr>
+    <tr><td>T5 (11B)</td><td>128 × 128</td><td>1024</td><td>16</td></tr>
+  </table>
+  </div>
+
+  <h3 id="shape"><span class="num">3</span>Deep or wide?</h3>
+  <p><b>The question:</b> for a fixed model size, stack <b>many thin layers</b> (deep) or <b>fewer fat layers</b> (wide)?</p>
+<pre>aspect ratio = d_model / number of layers       <span class="c">"how wide per layer of depth"</span></pre>
+  <div class="shapes">
+    <div class="shape">
+      <div class="stack"><i style="width:40px;height:9px"></i><i style="width:40px;height:9px"></i><i style="width:40px;height:9px"></i><i style="width:40px;height:9px"></i><i style="width:40px;height:9px"></i><i style="width:40px;height:9px"></i><i style="width:40px;height:9px"></i><i style="width:40px;height:9px"></i><i style="width:40px;height:9px"></i><i style="width:40px;height:9px"></i><i style="width:40px;height:9px"></i><i style="width:40px;height:9px"></i></div>
+      <b>Too deep</b><small>many thin layers</small>
+    </div>
+    <div class="shape mid">
+      <div class="stack"><i style="width:90px;height:14px"></i><i style="width:90px;height:14px"></i><i style="width:90px;height:14px"></i><i style="width:90px;height:14px"></i><i style="width:90px;height:14px"></i><i style="width:90px;height:14px"></i></div>
+      <b>Sweet spot</b><small>ratio ~100 to 200</small>
+    </div>
+    <div class="shape">
+      <div class="stack"><i style="width:170px;height:22px"></i><i style="width:170px;height:22px"></i></div>
+      <b>Too wide</b><small>few fat layers</small>
+    </div>
+  </div>
+  <div class="scroll">
+  <table>
+    <tr><th>Model</th><th>d_model</th><th>Layers</th><th>Aspect ratio</th></tr>
+    <tr><td>GPT-3 (175B)</td><td>12288</td><td>96</td><td><b>128</b></td></tr>
+    <tr><td>LLaMA 2 (70B)</td><td>8192</td><td>80</td><td><b>102</b></td></tr>
+    <tr><td>BLOOM</td><td>14336</td><td>70</td><td>205</td></tr>
+    <tr><td>T5 (11B)</td><td>1024</td><td>24</td><td>43 (unusually deep)</td></tr>
+  </table>
+  </div>
+  <p>Most models land between <b>100 and 200</b>, often right around <b>128</b>.</p>
+
+  <h4 style="margin:22px 0 6px">The key fact: a layer's size grows with the square of its width</h4>
+<pre>params per layer ≈ 12 × d_model²
+<span class="c">12 = 3 (W_Q, W_K, W_V) + 1 (W_O, combines the heads) + 8 (FFN: W1 4 + W2 4), each in units of d_model²</span>
+
+<span class="c">with a fixed total budget:</span>
+double the width  →  each layer is 4× bigger  →  only 1/4 as many layers fit</pre>
+  <p>So "wider" and "deeper" pull against each other. Very wide quickly becomes very <b>shallow</b>, and very deep becomes very <b>thin</b>.</p>
+
+  <h4 style="margin:22px 0 6px">Pros and cons</h4>
+  <div class="pc">
+    <div class="panel">
+      <h4>Deep (many thin layers)</h4>
+      <span class="pro">Pros</span>
+      <ul>
+        <li><b>More rounds of processing.</b> Each layer is one round of "look at other tokens and update". Hard tasks need several rounds in sequence (one layer works out that "it" = "the dog", a later layer uses that).</li>
+        <li>Some evidence that deeper helps downstream tasks at a fixed size (Tay et al. 2021).</li>
+        <li>Each layer is small, so it fits on one GPU easily.</li>
+      </ul>
+      <span class="con">Cons</span>
+      <ul>
+        <li><b>Slower generation (higher latency).</b> Layers run one after another; layer 50 waits for layer 49. More layers = more sequential steps per token.</li>
+        <li><b>Harder to parallelize.</b> Splitting a model by layers across GPUs (pipeline) means GPUs wait on each other; more layers, more waiting.</li>
+        <li><b>Smaller matmuls</b> → lower arithmetic intensity → GPUs less busy (Lecture 2).</li>
+        <li>Very deep stacks are harder to train stably (helped by pre-norm).</li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h4>Wide (few fat layers)</h4>
+      <span class="pro">Pros</span>
+      <ul>
+        <li><b>Big matmuls</b> → high arithmetic intensity → GPUs fully used.</li>
+        <li><b>Fewer sequential steps</b> → lower latency per token.</li>
+        <li>A layer's matrices are easy to split across the GPUs inside one machine.</li>
+      </ul>
+      <span class="con">Cons</span>
+      <ul>
+        <li><b>Too few layers.</b> Size grows with width², so a fixed budget leaves very few layers: not enough rounds for multi-step reasoning. Quality drops at this extreme.</li>
+        <li><b>Huge layers must be split across GPUs</b>, and those GPUs must <b>exchange results after every layer</b>. Fast between the ~8 GPUs in one machine, slow between machines, so width is practically capped by that.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="callout good"><b>Bottom line:</b> quality is roughly flat across a wide range of shapes (Kaplan et al. 2020), but drops at both extremes. Inside the flat range, <b>hardware decides</b>: latency, how the model is split across GPUs, and keeping matmuls big. That's why most models sit at ~100 to 200.</div>
+
+  <h3 id="vocab"><span class="num">4</span>How big a vocabulary?</h3>
+  <p><b>Vocabulary size</b> = how many different tokens the tokenizer knows. You choose it when training the BPE tokenizer (see the <a href="../../a1/tokenizer/bpe-training.html">BPE training notes</a>).</p>
+  <div class="scroll">
+  <table>
+    <tr><th>Kind of model</th><th>Typical size</th><th>Examples</th></tr>
+    <tr><td>Mostly one language (English)</td><td><b>30K to 50K</b></td><td>GPT-2/3: 50K · LLaMA: 32K · T5: 32K</td></tr>
+    <tr><td>Multilingual / production</td><td><b>100K to 250K</b></td><td>GPT-4: 100K · Qwen: 152K · PaLM, Gemma: 256K</td></tr>
+  </table>
+  </div>
+  <p>The trend is toward <b>bigger</b>.</p>
+  <div class="pc">
+    <div class="panel">
+      <h4>Bigger vocabulary</h4>
+      <span class="pro">Pros</span>
+      <ul>
+        <li>More words and phrases become <b>one token</b> → the same text needs <b>fewer tokens</b>.</li>
+        <li>Fewer tokens → <b>less compute per document</b>, and <b>more text fits in the context window</b>.</li>
+        <li><b>Multilingual fairness:</b> every language gets enough tokens, so non-English text doesn't explode into tiny pieces.</li>
+      </ul>
+      <span class="con">Cons</span>
+      <ul>
+        <li><b>More parameters</b> in the embedding and output layers (each is <code>vocab × d_model</code>; 256K × 4096 ≈ 1B each). A lot for a small model.</li>
+        <li><b>More compute at the output:</b> every predicted token needs a score for every vocab entry before the softmax.</li>
+        <li><b>Rare tokens get little training</b> and stay poorly learned.</li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h4>Smaller vocabulary</h4>
+      <span class="pro">Pros</span>
+      <ul>
+        <li>Smaller embedding and output layers.</li>
+        <li>Every token is seen often in training, so all are well learned.</li>
+        <li>Fine when the data is mostly one language.</li>
+      </ul>
+      <span class="con">Cons</span>
+      <ul>
+        <li>Text splits into <b>more tokens</b> → longer sequences, more compute, less text per context window.</li>
+        <li>Other languages and scripts get few tokens, so their text breaks into many pieces: <b>more expensive and lower quality</b>.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="callout good"><b>In one line:</b> English-only ~30K to 50K, multilingual or production ~100K to 250K. Bigger = shorter sequences and fairer multilingual coverage, at the cost of bigger embedding/output layers and some undertrained rare tokens.</div>
+
+  <h3 id="reg"><span class="num">5</span>Do huge LLMs need regularization?</h3>
+  <p><b>Regularization</b> = tricks that stop a model from <b>memorizing</b> its training data (overfitting). The two classics: <b>dropout</b> (randomly zero out some numbers during training) and <b>weight decay</b> (shrink every weight a little each step).</p>
+  <p><b>The case against needing them:</b> trillions of tokens (more data than parameters), and each example is usually seen <b>only once</b>, which is hard to memorize. So LLMs <b>barely overfit</b>: training and validation loss stay about the same.</p>
+  <div class="scroll">
+  <table>
+    <tr><th></th><th>Dropout</th><th>Weight decay</th></tr>
+    <tr><td>Older (GPT-2/3, T5, OPT)</td><td>0.1</td><td>mixed</td></tr>
+    <tr><td><b>Newer (LLaMA, PaLM, T5 v1.1)</b></td><td><b>0 (none)</b></td><td><b>≈ 0.1 (still used)</b></td></tr>
+  </table>
+  </div>
+  <ul>
+    <li><b>Dropout is gone:</b> it doesn't help without overfitting and wastes some compute.</li>
+    <li><b>Weight decay stayed</b>, but for a different reason (below).</li>
+  </ul>
+
+  <h4 style="margin:22px 0 6px">What weight decay does</h4>
+<pre>normal step:        w_new = w − lr × gradient
+with weight decay:  w_new = w − lr × gradient − lr × λ × w
+                                               <span class="c">└─ small pull toward 0, proportional to w (λ ≈ 0.1)</span>
+
+<span class="c">same thing, written as a multiply:</span>
+                    w_new = (1 − lr × λ) × w − lr × gradient
+                          = 0.999 × w        − lr × gradient    <span class="c">(lr = 0.01, λ = 0.1)</span></pre>
+  <ul>
+    <li><b>Every weight loses a tiny fraction of itself each step</b> (here 0.1%). Bigger weights get pulled harder.</li>
+    <li><b>Works for negative weights too.</b> Multiplying by 0.999 shrinks the <b>size</b> without changing the sign: 5 → 4.995 and −5 → −4.995. Always toward 0.</li>
+  </ul>
+
+  <h4 style="margin:22px 0 6px">Two forces, in the same step</h4>
+  <p>Both act together in every step, and the weight moves by their <b>sum</b>:</p>
+<pre>change = − lr × gradient   − lr × λ × w
+          <span class="c">(push to where the loss wants it)   (pull toward 0)</span>
+
+<span class="c">Weight the data needs (w = 5):</span>
+  decay pull     = −0.001 × 5      = −0.005
+  gradient push  = −0.01 × (−0.5)  = +0.005    <span class="c">(loss wants w higher)</span>
+  net change     =                    0        <span class="c">→ stays at 5 (forces balance)</span>
+
+<span class="c">Weight the data doesn't need:</span>
+  decay pull     = −0.005
+  gradient push  =  0
+  net change     = −0.005                      <span class="c">→ drifts toward 0, step by step</span></pre>
+  <ul>
+    <li><b>Useful weights</b> settle where the gradient's push exactly balances the decay's pull (slightly closer to 0 than the loss alone would put them).</li>
+    <li><b>Useless weights</b> drift to 0.</li>
+  </ul>
+
+  <h4 style="margin:22px 0 6px">Same learning rate for both (AdamW)</h4>
+<pre>w_new = w − lr × (Adam's step: m / √v)  − lr × λ × w
+             <span class="c">↑ optimizer part                  ↑ decay part, same lr</span></pre>
+  <ul>
+    <li>The decay per step is <b>lr × λ</b>. When the schedule lowers lr near the end of training, the <b>decay weakens too</b>.</li>
+    <li><b>AdamW vs Adam:</b> in plain Adam, adding the decay to the gradient lets Adam's per-weight rescaling (÷√v) distort it. <b>AdamW</b> applies the decay <b>directly to the weight, separately</b>. That's the version everyone uses (and you implement in Assignment 1).</li>
+    <li>Some implementations use "independent" decay with its own fixed rate; the default is lr × λ.</li>
+  </ul>
+
+  <h4 style="margin:22px 0 6px">Why LLMs still use weight decay</h4>
+  <ul>
+    <li><b>Not to stop overfitting.</b> It <b>keeps weights from growing too large</b>. With Adam, each step changes a weight by roughly the same amount whatever its size, so if weights grow big, those changes become relatively tiny and training effectively slows.</li>
+    <li>Models with weight decay can look <b>slightly worse early</b>, but as the learning rate <b>decays toward the end</b> (cosine schedule), they <b>pull ahead and finish at a lower training loss</b>.</li>
+  </ul>
+  <div class="callout good"><b>In one line:</b> LLMs barely overfit, so dropout is gone. Weight decay (~0.1) stays as an <b>optimization aid</b>: it shrinks every weight toward 0 each step, keeps weights in a range where updates matter, and with a decaying learning rate gives a lower final loss.</div>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: Hyperparameters</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 12 questions.</p>
+
+<h4>Heads</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl easy">Easy</span> How are num_heads, head_dim and d_model usually related? Does adding heads make attention more expensive?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p><code>num_heads × head_dim = d_model</code>: the model's vector is split into equal slices, one per head. Adding heads (while shrinking head_dim to keep the product fixed) doesn't add parameters or much compute: 8 heads of 64 cost about the same as 1 head of 512. You get several attention patterns for about the same cost.</p>
+    <p><b>Strong candidates also mention:</b> very small head_dim can hurt, because each head's dot product has too few dimensions to express much.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Must num_heads × head_dim equal d_model? What do real models do?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>No. The projections can map to any size. T5 11B used heads 16× bigger than the slice and PaLM about 1.5×. But most models (GPT-3, LLaMA) use exactly 1. It's a convention with little evidence for or against.</p>
+  </div></details>
+</div>
+
+<h4>Deep vs wide</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl easy">Easy</span> What is the aspect ratio of a Transformer, and what values do models use?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p><code>d_model / number of layers</code>. Most models are between about 100 and 200, often around 128 (GPT-3: 12288 / 96 = 128; LLaMA 2 70B: 8192 / 80 ≈ 102).</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> At a fixed parameter budget, you double d_model. What happens to the number of layers, and why?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>It drops to about a quarter. Each layer's parameters grow with d_model² (≈ 12 × d_model²), so doubling the width makes each layer 4× bigger, and only 1/4 as many fit in the same budget.</p>
+    <p><b>Strong candidates also mention:</b> that's why width and depth trade off so sharply, and why "just make it wider" quickly makes the model very shallow.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Compare very deep vs very wide models: pros and cons.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>Deep:</b> more sequential rounds of processing (good for multi-step composition), small layers fit on one GPU. But: higher latency (layers run in sequence), harder to parallelize by layers (pipeline waiting), smaller matmuls use GPUs less well, harder to train stably.</li>
+      <li><b>Wide:</b> big matmuls keep GPUs busy, fewer sequential steps (lower latency), layers split well across GPUs in one machine. But: at a fixed budget, very few layers (less reasoning depth), and huge layers split across GPUs need communication after every layer, which is slow across machines.</li>
+    </ul>
+    <p>Quality is flat across a broad middle range, so the choice inside it is driven by hardware.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> GPUs are most efficient on big matmuls. Why not make LLMs extremely wide and shallow?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Three reasons. (1) Parameters grow with width², so a fixed budget leaves very few layers. (2) Too few layers means too few sequential rounds of attention and FFN, which hurts tasks that need multi-step composition; quality drops at that extreme. (3) Layers that don't fit on one GPU must be split, and the split GPUs exchange results after every layer, which is only fast inside one machine.</p>
+    <p><b>Strong candidates also mention:</b> the sweet spot (~100 to 200) balances GPU efficiency against depth and communication.</p>
+  </div></details>
+</div>
+
+<h4>Vocabulary</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl easy">Easy</span> What vocabulary sizes do LLMs use, and why are multilingual models bigger?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>English-focused models: about 30K to 50K (GPT-2/3, LLaMA, T5). Multilingual or production models: about 100K to 250K (GPT-4, Qwen, PaLM, Gemma). Many languages and scripts share one vocabulary; if it's small, each language gets few tokens and its text splits into many pieces, which costs more and hurts quality.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What are the costs and benefits of a larger vocabulary?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p><b>Benefits:</b> fewer tokens per text (less compute per document, more text in the context window), better coverage of many languages. <b>Costs:</b> larger embedding and output matrices (vocab × d_model each), a bigger output softmax every step, and rare tokens that get little training.</p>
+    <p><b>Strong candidates also mention:</b> for small models the embedding/output layers can be a large share of all parameters, so they often use smaller vocabularies or tie the input and output embeddings.</p>
+  </div></details>
+</div>
+
+<h4>Regularization</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Do modern LLMs use dropout during pretraining? Why or why not?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Mostly no. Older models (GPT-2/3, T5, OPT) used 0.1, but newer ones (LLaMA, PaLM, T5 v1.1) use 0. Pretraining uses trillions of tokens, usually one pass, so there's little memorization: training and validation loss stay close. Dropout doesn't help without overfitting and costs some compute.</p>
+    <p><b>Strong candidates also mention:</b> dropout can still be useful when fine-tuning on small datasets, where overfitting is real.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What does weight decay do to a single weight at each step? What happens to weights the loss doesn't need?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Each step: <code>w_new = (1 − lr·λ)·w − lr·update</code>. The first part shrinks the weight's magnitude toward 0 (positive or negative), proportional to its size. The gradient update pushes it toward where the loss wants it. Both act together: useful weights settle where the two balance; weights the loss doesn't care about get no push back and drift to 0.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> LLMs barely overfit. So why do they still use weight decay?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>As an optimization aid, not a regularizer. It keeps weights from growing large; with Adam, step sizes are roughly fixed in absolute terms, so large weights would make updates relatively tiny. Empirically, runs with weight decay can look slightly worse early but reach a lower final training loss as the learning rate decays (Andriushchenko et al. 2023).</p>
+    <p><b>Strong candidates also mention:</b> in AdamW the decay is lr × λ, so it's tied to the learning-rate schedule.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> What's the difference between Adam with L2 regularization and AdamW?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Adam + L2 adds λ·w to the gradient, which then goes through Adam's per-weight rescaling (÷√v). Weights with large gradient history get less decay, so the decay is distorted. AdamW applies the decay directly to the weight (<code>w −= lr·λ·w</code>), separately from the Adam step, so every weight is shrunk by the same fraction.</p>
+    <p><b>Strong candidates also mention:</b> for plain SGD the two are equivalent; the difference only appears with adaptive optimizers like Adam.</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <a href="position-embeddings.html"><small>← Previous</small>Position embeddings: PE to RoPE</a>
+  <a class="next" href="stability.html"><small>Next →</small>Stability tricks</a>
+</nav>
+
+</div>
+</body>
+</html>

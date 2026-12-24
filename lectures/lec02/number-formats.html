@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Number formats and mixed precision</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  .fmt { display: grid; grid-template-columns: 70px 1fr; gap: 6px 12px; align-items: center; margin: 14px 0 6px; }
+  .fmt .lbl b { display: block; }
+  .fmt .lbl small { color: var(--muted); font-size: 12px; }
+  .fbar { display: flex; height: 32px; border-radius: 6px; overflow: hidden; font-size: 12px; font-weight: 700; }
+  .fbar span { display: grid; place-items: center; white-space: nowrap; overflow: hidden; }
+  .fbar .s { background: var(--line); }
+  .fbar .e { background: var(--green-soft); color: var(--green); }
+  .fbar .m { background: var(--violet-soft); color: var(--violet); }
+  .fnote { font-size: 13px; color: var(--muted); margin: -2px 0 6px; }
+  .key { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-top: 8px; }
+  .key i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec02">🧮 Lecture 2: Resource accounting</a><span class="sep">›</span>
+  <span>Number formats</span>
+</nav>
+
+<section class="topic" id="lec02-number-formats">
+  <span class="tag">Lecture 2 · Resource accounting · 2</span>
+  <h2>Number formats and mixed precision</h2>
+  <div class="date">Written Dec 2026 · concepts over exact numbers</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li>Memory = number of values × <b>bytes per value</b>. The format is the main lever.</li>
+      <li><b>Exponent bits = range</b> (how tiny or huge). <b>Mantissa bits = precision</b> (how fine the steps are).</li>
+      <li><b>bf16 keeps fp32's range and drops precision.</b> Deep learning needs range and tolerates noise, so bf16 is the default.</li>
+      <li><b>Mixed precision:</b> heavy compute in bf16, anything that accumulates (master weights, optimizer state) in fp32, so tiny updates aren't rounded away.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>bf16 instead of fp32</b></td><td>efficiency</td><td>✅ faster math, half the data</td><td>✅ half the bytes</td><td>✅ faster</td><td>✅ half the bytes</td></tr><tr><td><b>Mixed precision (fp32 master + Adam state)</b></td><td>stability of updates</td><td>✅ heavy math in bf16</td><td>✅ bf16 activations (params ~same as fp32)</td><td>—</td><td>—</td></tr><tr><td><b>fp8 / fp4 (with scale factors)</b></td><td>efficiency</td><td>✅</td><td>✅</td><td>✅</td><td>✅</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#idea">1 · Exponent vs mantissa</a>
+    <a href="#formats">2 · The formats</a>
+    <a href="#mixed">3 · Mixed precision</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="idea"><span class="num">1</span>Exponent vs mantissa</h3>
+  <p>A float is <b>scientific notation in binary</b>: <code>1.xxxx × 2<sup>e</sup></code>.</p>
+  <ul>
+    <li><b>Exponent</b> (<code>e</code>) picks the scale. More exponent bits = more scales = <b>more range</b>.</li>
+    <li><b>Mantissa</b> (<code>xxxx</code>) holds the digits at that scale. More mantissa bits = <b>finer steps</b> between neighbours = more precision.</li>
+  </ul>
+  <div class="callout good"><b>Ruler picture:</b> the exponent picks the ruler (mm, m, km). The mantissa is how many tick marks it has.</div>
+
+  <h3 id="formats"><span class="num">2</span>The formats</h3>
+  <div class="fmt">
+    <div class="lbl"><b>fp32</b><small>4 bytes</small></div>
+    <div class="fbar" style="width:100%"><span class="s" style="flex:1"></span><span class="e" style="flex:8">8 exponent</span><span class="m" style="flex:23">23 mantissa</span></div>
+    <div class="lbl"><b>fp16</b><small>2 bytes</small></div>
+    <div><div class="fbar" style="width:50%"><span class="s" style="flex:1"></span><span class="e" style="flex:5">5 exp</span><span class="m" style="flex:10">10 mantissa</span></div></div>
+    <div></div><div class="fnote">Cuts <b>range</b>: tiny values (small gradients) become 0, and training goes unstable.</div>
+    <div class="lbl"><b>bf16</b><small>2 bytes</small></div>
+    <div><div class="fbar" style="width:50%"><span class="s" style="flex:1"></span><span class="e" style="flex:8">8 exponent</span><span class="m" style="flex:7">7 mant.</span></div></div>
+    <div></div><div class="fnote">Cuts <b>precision</b>: same range as fp32, coarser steps. The default today.</div>
+  </div>
+  <div class="key"><span><i style="background:var(--line)"></i>sign</span><span><i style="background:var(--green-soft)"></i>exponent = range</span><span><i style="background:var(--violet-soft)"></i>mantissa = precision</span></div>
+
+  <p><b>Why bf16 wins:</b> training values span a huge range, from tiny gradients to large activations. Losing range turns values into 0 or infinity and breaks training. Losing precision only makes each value slightly off, and training is noisy anyway.</p>
+  <p><b>fp8 and fp4</b> go further (1 byte and half a byte). They have so little range that they need extra <b>scale factors</b> per block of values. The trend at the frontier is toward these lower formats, because they save memory and run faster.</p>
+
+  <h3 id="mixed"><span class="num">3</span>Mixed precision</h3>
+  <p><b>The problem:</b> precision matters in one place, adding a <b>tiny update to a big weight</b>. Near 1.0, bf16 numbers are about 0.008 apart, so <code>1.0 + 0.001</code> rounds back to <code>1.0</code>. The update is lost, and over many steps the model stops learning.</p>
+  <p><b>The fix:</b> use each format where it fits.</p>
+  <div class="pipe">
+    <div class="stage now"><b>Master weights</b>fp32 + Adam state</div>
+    <div class="stage"><b>Copy to bf16</b>half the memory</div>
+    <div class="stage"><b>Forward + backward</b>fast bf16 math</div>
+    <div class="stage now"><b>Update</b>applied in fp32 ↻ repeat</div>
+  </div>
+  <ul>
+    <li><b>bf16</b> for the big, compute-heavy tensors: weights used in matmuls, activations, gradients. Saves memory and speeds up math.</li>
+    <li><b>fp32</b> for anything that <b>accumulates over many steps</b>: master weights, optimizer state. Also for sensitive ops like softmax and large sums.</li>
+    <li>PyTorch's autocast (AMP) picks the format per operation for you.</li>
+  </ul>
+  <div class="callout warn"><b>Tensors live on a device.</b> They start in CPU memory and must be in GPU memory to use the GPU. Copying between the two is slow, so create tensors on the GPU and keep them there.</div>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: Number formats</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 5 questions.</p>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl easy">Easy</span> In a floating-point number, what do the exponent bits control and what do the mantissa bits control?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Exponent bits control <b>range</b>: how small or how large a value can be. Mantissa bits control <b>precision</b>: how close together neighbouring values are.</p>
+    <p><b>Strong candidates also mention:</b> precision is relative. The gap between neighbours grows with the size of the number, so big numbers have big gaps.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> fp16 and bf16 both use 2 bytes. Why did bf16 become the default for training?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>bf16 keeps fp32's 8 exponent bits, so it has the same range. fp16 has only 5, so small values like gradients underflow to 0 and large ones can overflow. Deep learning tolerates a little noise from lost precision, but not values turning into 0 or infinity.</p>
+    <p><b>Strong candidates also mention:</b> fp16 training needed <b>loss scaling</b> (multiply the loss so gradients stay in range, then divide back). bf16 mostly removes that need, and it converts to and from fp32 easily.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What is mixed precision training? Which tensors go in which format, and why?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>bf16:</b> the copy of the weights used in compute, activations, gradients. These are big and used in heavy math, so halving them saves memory and runs faster.</li>
+      <li><b>fp32:</b> master weights and optimizer state. They accumulate small changes over many steps, which needs precision.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> sensitive operations like softmax, exp and large reductions are also kept in fp32, and autocast handles this per operation.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Someone trains entirely in bf16, including the weights and the optimizer update. Loss stops improving even though gradients are not zero. What's happening?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>The updates are smaller than the gap between neighbouring bf16 values near each weight, so adding them rounds back to the same weight. The model can't move even though gradients are fine. This is worst late in training, when learning rates are small.</p>
+    <p>Fix: keep fp32 master weights (and fp32 optimizer state) and apply the update there.</p>
+    <p><b>Strong candidates also mention:</b> other fixes exist, such as stochastic rounding, which rounds up or down at random so small updates survive on average.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> fp8 and fp4 have very little range. How can models be trained or served in them at all?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>With <b>scale factors</b>. Values are grouped (per tensor or per small block), and each group stores one higher-precision scale. The low-bit numbers only describe values relative to that scale, so the group as a whole covers a wide range.</p>
+    <p><b>Strong candidates also mention:</b> the cost is that values in one block can't differ wildly from each other, so outliers hurt. Usually only the matmuls run in fp8 or fp4, while sensitive parts stay in higher precision.</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <a href="resource-accounting.html"><small>← Previous</small>The big idea: resource accounting</a>
+  <a class="next" href="flops-6nd.html"><small>Next →</small>FLOPs, the 6 rule and MFU</a>
+</nav>
+
+</div>
+</body>
+</html>

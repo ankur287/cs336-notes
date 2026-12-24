@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tokenizers in Practice</title>
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#a1">Assignment 1</a><span class="sep">›</span>
+  <a href="../../index.html#a1-tokenizer">🔤 Tokenizer</a><span class="sep">›</span>
+  <span>Beyond BPE</span>
+</nav>
+
+<section class="topic" id="a1-tokenizer-practice">
+  <span class="tag">Assignment 1 · Tokenizer · interview background (beyond the handout)</span>
+  <h2>Beyond BPE: other tokenizers and how tokenization affects LLMs</h2>
+  <div class="date">Written Nov 2026 · background for interviews, not in the handout</div>
+
+  <div class="callout warn"><b>Note:</b> this page is general background written from common knowledge, not from the course handout. Details differ between models and library versions, so treat specifics as "typical", and check the paper or docs of a particular model when it matters.</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li><b>BPE</b> builds up by merging the <b>most frequent pair</b>; encoding replays the merges in order.</li>
+      <li><b>WordPiece</b> (BERT) also builds up, but picks the pair with the best <b>score = count(AB) ÷ (count(A) × count(B))</b>, and encodes by <b>greedy longest match</b> (<code>##</code> marks word continuations; unknown parts give <code>[UNK]</code>).</li>
+      <li><b>Unigram LM</b> goes top-down: start with a huge vocab, give tokens probabilities, <b>prune</b> the least useful; encoding picks the <b>most probable segmentation</b> (Viterbi) and can <b>sample</b> alternatives.</li>
+      <li><b>SentencePiece</b> is a library (runs Unigram or BPE on raw text, <code>▁</code> for spaces, optional byte fallback). <b>Byte-level BPE</b> (GPT-2/tiktoken) uses 256 bytes + a regex pre-tokenizer.</li>
+      <li>Tokenization causes real quirks: <b>numbers, spelling, other languages, whitespace, glitch tokens</b>. The <b>pre-tokenizer regex</b> and <b>vocab size</b> matter more than BPE-vs-Unigram.</li>
+      <li><b>Byte / patch models</b> avoid tokenizers but pay in sequence length. You <b>can't swap a tokenizer</b> after training a model.</li>
+    </ul>
+  </div>
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#map">1 · Map</a>
+    <a href="#pretok">2 · BPE &amp; pre-tokenizer</a>
+    <a href="#wordpiece">3 · WordPiece</a>
+    <a href="#unigram">4 · Unigram</a>
+    <a href="#sp">5 · SentencePiece</a>
+    <a href="#effects">6 · Effects on LLMs</a>
+    <a href="#bytes">7 · Byte-level models</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="map"><span class="num">1</span>The map: what exists and how it fits together</h3>
+  <p>Two different things get called "a tokenizer", and mixing them up causes most confusion:</p>
+  <div class="two">
+    <div class="panel"><h4>🧮 Algorithm: how the vocab is built and used</h4>
+      <ul style="margin:6px 0 0;padding-left:18px;font-size:14px">
+        <li><b>Word-level</b> and <b>character-level</b> (the two extremes)</li>
+        <li><b>BPE</b>: merge the most frequent pair</li>
+        <li><b>WordPiece</b>: merge by a likelihood-style score</li>
+        <li><b>Unigram LM</b>: start big, prune</li>
+      </ul></div>
+    <div class="panel"><h4>🧰 Library / recipe: how you run it</h4>
+      <ul style="margin:6px 0 0;padding-left:18px;font-size:14px">
+        <li><b>SentencePiece</b>: a library that can run BPE <i>or</i> Unigram on raw text (spaces become <code>▁</code>)</li>
+        <li><b>tiktoken</b> / byte-level BPE (GPT-2 style): BPE on bytes + a regex pre-tokenizer</li>
+        <li><b>Hugging Face tokenizers</b>: a toolkit with several of these</li>
+      </ul></div>
+  </div>
+  <div class="callout good"><b>The same word, cut by each method</b> (illustrative; real splits depend on the trained vocab):
+    <div class="wordrow"><span class="freq" style="min-width:130px"><b>Characters</b></span><span class="chip">u</span><span class="chip">n</span><span class="chip">h</span><span class="chip">a</span><span class="chip">p</span><span class="chip">p</span><span class="chip">i</span><span class="chip">n</span><span class="chip">e</span><span class="chip">s</span><span class="chip">s</span><span class="caption">11 tokens</span></div>
+    <div class="wordrow"><span class="freq" style="min-width:130px"><b>BPE</b></span><span class="chip new">un</span><span class="chip new">happ</span><span class="chip new">iness</span><span class="caption">3</span></div>
+    <div class="wordrow"><span class="freq" style="min-width:130px"><b>WordPiece</b></span><span class="chip new">un</span><span class="chip new">##happi</span><span class="chip new">##ness</span><span class="caption">3 (<code>##</code> = "continues the word")</span></div>
+    <div class="wordrow"><span class="freq" style="min-width:130px"><b>Unigram (SentencePiece)</b></span><span class="chip new">▁un</span><span class="chip new">happi</span><span class="chip new">ness</span><span class="caption">3 (<code>▁</code> = "starts after a space")</span></div>
+    <div class="wordrow"><span class="freq" style="min-width:130px"><b>Whole word</b></span><span class="chip" style="background:var(--red-soft);color:var(--red)">[UNK]</span><span class="caption">1 token, if "unhappiness" was never in the vocab ❌</span></div>
+  </div>
+
+  <h3 id="pretok"><span class="num">2</span>BPE recap, plus how the pre-tokenizer matters</h3>
+  <p>You built BPE already: start from bytes, <b>merge the most frequent pair</b>, repeat; encode by replaying the merges in order. Two real-world details that change behaviour:</p>
+  <ul>
+    <li><b>Byte-level BPE</b> (GPT-2 and later, tiktoken) starts from the 256 bytes, so every string is representable. GPT-2 shows the space byte as <code>Ġ</code> when printing, which is only a display remap of byte 32.</li>
+    <li><b>The pre-tokenizer regex decides what can ever be merged.</b> Newer GPT tokenizers changed the GPT-2 pattern. For example, one common change limits runs of digits to <b>groups of up to 3</b>, and makes contractions case-insensitive:</li>
+  </ul>
+  <div class="wordrow"><span class="freq" style="min-width:150px">GPT-2 style pattern</span><span class="chip">␣the</span><span class="chip">␣price</span><span class="chip">␣is</span><span class="chip hit">␣12345</span><span class="caption">a whole number is <b>one chunk</b>; BPE merges inside it can cut it at odd places</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:150px">digits in groups of ≤ 3</span><span class="chip">␣the</span><span class="chip">␣price</span><span class="chip">␣is</span><span class="chip hit">␣</span><span class="chip hit">123</span><span class="chip hit">45</span><span class="caption">numbers are cut in a <b>predictable</b> way, left to right</span></div>
+  <p class="caption">This is one reason the arithmetic behaviour of models differs. Some tokenizers go further and make every digit its own token.</p>
+
+  <h3 id="wordpiece"><span class="num">3</span>WordPiece (BERT) in detail</h3>
+  <p><b>Same loop as BPE, different choice of pair.</b> BPE picks the <b>most frequent</b> pair. WordPiece picks the pair with the best <b>score</b>:</p>
+  <div class="callout good" style="font-size:17px"><b>score(A, B) = count(AB) ÷ ( count(A) × count(B) )</b></div>
+  <p>Idea: a pair is good if A and B <b>tend to appear together</b> compared with how often each appears <b>anywhere</b>. A very common piece such as <code>##u</code> appears everywhere, so pairs containing it are penalized.</p>
+  <p><b>Training:</b> split each word into characters; the first character is plain and the rest get a <code>##</code> prefix (<code>hug</code> → <code>h ##u ##g</code>). Then repeatedly merge the best-scoring pair.</p>
+  <p><b>Worked example.</b> Corpus: <code>hug ×10, pug ×5, pun ×12, bun ×4, hugs ×5</code>. Letter counts: <code>h</code> 15, <code>##u</code> 36, <code>##g</code> 20, <code>p</code> 17, <code>##n</code> 16, <code>b</code> 4, <code>##s</code> 5.</p>
+  <div class="scroll">
+  <table>
+    <tr><th>Pair</th><th>Pair count</th><th>BPE would rank by</th><th>WordPiece score = count ÷ (count × count)</th></tr>
+    <tr><td><code>(##u, ##g)</code></td><td><b>20</b> ← BPE picks this</td><td>20</td><td>20 ÷ (36 × 20) = 0.028</td></tr>
+    <tr><td><code>(p, ##u)</code></td><td>17</td><td>17</td><td>17 ÷ (17 × 36) = 0.028</td></tr>
+    <tr><td><code>(h, ##u)</code></td><td>15</td><td>15</td><td>15 ÷ (15 × 36) = 0.028</td></tr>
+    <tr><td><code>(##u, ##n)</code></td><td>16</td><td>16</td><td>16 ÷ (36 × 16) = 0.028</td></tr>
+    <tr><td><code>(b, ##u)</code></td><td>4</td><td>4</td><td>4 ÷ (4 × 36) = 0.028</td></tr>
+    <tr><td><code>(##g, ##s)</code></td><td>5</td><td>5</td><td>5 ÷ (20 × 5) = <b>0.05</b> ← WordPiece picks this</td></tr>
+  </table>
+  </div>
+  <p><b>The lesson:</b> BPE merges the most <i>frequent</i> pair; WordPiece merges the pair whose parts <i>belong together most</i>. Here <code>##g ##s</code> wins, because <code>##s</code> almost always follows <code>##g</code>, while <code>##u</code> is everywhere.</p>
+  <p><b>Encoding a new word</b> (BERT-style): <b>greedy longest match from the left.</b> Take the longest vocab entry that matches the start of the word, then the longest match for the rest (pieces after the first carry <code>##</code>):</p>
+  <div class="wordrow"><span class="freq" style="min-width:90px">"playing"</span><span class="chip new">play</span><span class="chip new">##ing</span><span class="caption">longest match <code>play</code>, then <code>##ing</code></span></div>
+  <div class="wordrow"><span class="freq" style="min-width:90px">"unplayed"</span><span class="chip new">un</span><span class="chip new">##play</span><span class="chip new">##ed</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:90px">"zxq…"</span><span class="chip" style="background:var(--red-soft);color:var(--red)">[UNK]</span><span class="caption">if some part can't be matched at all, BERT-style WordPiece turns the <b>whole word</b> into <code>[UNK]</code></span></div>
+  <p class="caption">Compare with BPE: BPE <b>replays learned merges</b> in order; WordPiece <b>matches the longest vocab entry</b>. And WordPiece vocabularies (e.g. BERT, about 30K tokens) are not byte-level, so unknown characters can still happen.</p>
+
+  <h3 id="unigram"><span class="num">4</span>Unigram LM in detail (the "prune" approach)</h3>
+  <p><b>Opposite direction.</b> BPE and WordPiece <b>build up</b> by merging. Unigram <b>starts with a very large vocab</b> (all characters plus lots of frequent substrings) and <b>removes tokens</b> until the target size is reached.</p>
+  <div class="pipe">
+    <div class="stage"><b>1 · Seed</b>huge candidate vocab (e.g. 100K+ pieces)</div>
+    <div class="stage"><b>2 · Fit</b>give every token a probability that best explains the corpus (EM algorithm)</div>
+    <div class="stage"><b>3 · Score</b>for each token: how much worse does the corpus likelihood get if I delete it?</div>
+    <div class="stage now"><b>4 · Prune</b>drop the least useful fraction (typically keep ~75–80%), never single characters</div>
+  </div>
+  <p class="caption">Repeat 2–4 until the vocab has the target size. The model: each token has a probability p(token). The probability of a <b>segmentation</b> is the <b>product</b> of its tokens' probabilities.</p>
+  <p><b>Worked example.</b> Token counts: <code>h</code> 15, <code>u</code> 36, <code>g</code> 20, <code>hu</code> 15, <code>ug</code> 20, <code>p</code> 17, <code>pu</code> 17, <code>n</code> 16, <code>un</code> 16, <code>b</code> 4, <code>bu</code> 4, <code>s</code> 5, <code>hug</code> 15, <code>gs</code> 5, <code>ugs</code> 5 (total 210, so p(token) = count ÷ 210). Ways to cut <code>pug</code>:</p>
+  <div class="bars" style="max-width:560px">
+    <div class="bar" style="grid-template-columns:130px 1fr 60px"><span><code>p · u · g</code></span><span class="fill" style="width:17%"></span><span>1.32</span></div>
+    <div class="bar win" style="grid-template-columns:130px 1fr 60px"><span><code>pu · g</code></span><span class="fill" style="width:100%"></span><span>7.71</span></div>
+    <div class="bar win" style="grid-template-columns:130px 1fr 60px"><span><code>p · ug</code></span><span class="fill" style="width:100%"></span><span>7.71</span></div>
+  </div>
+  <p class="caption">Probability × 1000. The most probable segmentation wins (found efficiently with the Viterbi dynamic-programming algorithm). Here two tie, and the implementation picks one. <b>Fewer, bigger pieces usually win</b>, because each extra token multiplies in another probability below 1.</p>
+  <ul>
+    <li><b>Encoding</b> = find the highest-probability segmentation (not "replay merges", not "longest match").</li>
+    <li><b>Bonus: sampling.</b> Because several segmentations are possible, you can <b>sample</b> one at random during model training ("subword regularization"). The model sees the same word cut in different ways, which makes it more robust to noise. BPE can do something similar with "BPE-dropout".</li>
+  </ul>
+
+  <h3 id="sp"><span class="num">5</span>SentencePiece, and byte-level BPE vs SentencePiece-BPE</h3>
+  <p><b>SentencePiece is a library, not an algorithm.</b> Its key ideas:</p>
+  <ul>
+    <li><b>No pre-tokenizer on spaces.</b> It treats the input as one raw stream of characters, spaces included, so it works for languages without spaces (Chinese, Japanese, Thai).</li>
+    <li><b>Spaces become <code>▁</code></b> inside the tokens: <code>"Hello world"</code> → <code>▁Hello ▁world</code>. Decoding is <b>lossless</b>: join the pieces and turn <code>▁</code> back into a space.</li>
+    <li>It can train <b>Unigram</b> (its default) or <b>BPE</b> models.</li>
+    <li>It can apply a <b>normalization</b> step first (e.g. Unicode NFKC in some default configs).</li>
+    <li>Optional <b>byte fallback</b>: characters not in the vocab are written as their UTF-8 bytes instead of becoming unknown.</li>
+  </ul>
+  <div class="two">
+    <div class="panel"><h4>Byte-level BPE (GPT-2 style, this assignment)</h4>
+      <div class="wordrow"><span class="chip">Hello</span><span class="chip">␣world</span></div>
+      <ul style="margin:6px 0 0;padding-left:18px;font-size:14px">
+        <li>Base alphabet: the <b>256 bytes</b></li>
+        <li>A <b>regex pre-tokenizer</b> cuts the text first</li>
+        <li>Never unknown: bytes cover everything</li>
+        <li>Tokens can be <b>partial characters</b></li>
+      </ul></div>
+    <div class="panel"><h4>SentencePiece BPE / Unigram</h4>
+      <div class="wordrow"><span class="chip">▁Hello</span><span class="chip">▁world</span></div>
+      <ul style="margin:6px 0 0;padding-left:18px;font-size:14px">
+        <li>Base alphabet: <b>characters</b> (a large set)</li>
+        <li>No regex split; <code>▁</code> carries the space</li>
+        <li>Unknown only if byte fallback is off</li>
+        <li>With byte fallback, only <b>rare</b> characters become <code>&lt;0xNN&gt;</code> byte tokens</li>
+      </ul></div>
+  </div>
+  <p class="caption"><b>Where you see them (typical, check the model card):</b> BERT → WordPiece (about 30K). GPT-2 → byte-level BPE (50,257). Newer OpenAI models → larger byte-level BPE vocabularies (roughly 100K to 200K) via <b>tiktoken</b>, a fast implementation. T5 → SentencePiece Unigram. Llama 1 and 2 → SentencePiece BPE with byte fallback (32K); Llama 3 is reported to use a tiktoken-style byte-level BPE with a 128K vocab.</p>
+
+  <div class="callout good"><b>Which one when?</b>
+    <ul style="margin:6px 0 0">
+      <li>General LLM, any language and any input: <b>byte-level BPE</b> (simple, never unknown).</li>
+      <li>Many languages, some without spaces, and you want probabilistic segmentation: <b>SentencePiece Unigram</b>.</li>
+      <li>Classic encoder models (BERT-style): <b>WordPiece</b>.</li>
+      <li>Fixed small alphabet and very long sequences are acceptable, or you want zero tokenizer quirks: <b>characters/bytes</b> directly (section 7).</li>
+    </ul>
+    <span class="caption">In practice the quality differences between BPE and Unigram are small. <b>Vocab size, training data mix and the pre-tokenizer</b> matter more.</span></div>
+
+  <h3 id="effects"><span class="num">6</span>How tokenization shows up in LLM behaviour</h3>
+  <div class="scroll">
+  <table>
+    <tr><th>Symptom</th><th>Tokenizer cause</th></tr>
+    <tr><td><b>Counting letters / spelling</b> ("strawberry")</td><td>the model sees tokens like <code>str</code> + <code>awberry</code>, not letters</td></tr>
+    <tr><td><b>Arithmetic</b> is shaky</td><td>numbers are cut into arbitrary chunks (e.g. <code>12345</code> → <code>123</code> + <code>45</code>), so digits don't line up by place value. Some models split numbers into <b>single digits</b> to avoid this.</td></tr>
+    <tr><td><b>Non-English costs more</b></td><td>UTF-8 uses 2–4 bytes per character, and merges were learned mostly from English: more tokens per word means higher cost, less context, slower generation (the <b>token tax</b>, also called <i>fertility</i>)</td></tr>
+    <tr><td><b>Leading space matters</b></td><td><code>␣cat</code> and <code>cat</code> are different tokens, and a prompt that ends in a space can hurt, because the model rarely saw a lone trailing space as a token</td></tr>
+    <tr><td><b>Code and whitespace</b></td><td>indentation runs can be many tokens unless the tokenizer has merges for them; newer tokenizers add space-run tokens</td></tr>
+    <tr><td><b>Glitch / undertrained tokens</b></td><td>tokens that exist in the vocab but almost never appeared in the <b>model's</b> training data (the tokenizer corpus differed from the LM corpus) have barely-trained embedding rows, and can cause odd output</td></tr>
+    <tr><td><b>Same text, different token counts</b></td><td>vocab sizes differ between models, so compare models per byte (bits-per-byte), not per token</td></tr>
+  </table>
+  </div>
+  <div class="callout bad"><b>Rule:</b> the tokenizer is frozen with the model. Embedding row <i>i</i> means "token id i". If you change the tokenizer, every id means something different, so the model is broken.</div>
+
+  <h3 id="bytes"><span class="num">7</span>Byte-level and tokenizer-free models</h3>
+  <p><b>Idea:</b> skip the learned vocab and feed <b>raw bytes</b> (vocab of 256) to the model. No merges, no unknown tokens, no spelling or number-splitting quirks. <b>The price:</b> sequences are about 3–4× longer than with subwords, and attention cost grows with the <b>square</b> of the length. Three approaches:</p>
+  <div class="scroll">
+  <table>
+    <tr><th>Approach</th><th>How</th><th>Trade-off</th></tr>
+    <tr><td><b>Pure bytes</b> (e.g. ByT5)</td><td>a normal encoder-decoder transformer over byte ids</td><td>simplest and robust to noise and typos, but expensive: long sequences</td></tr>
+    <tr><td><b>Fixed patches</b> (e.g. MegaByte)</td><td>group every <i>k</i> bytes into a patch; a <b>small local model</b> predicts bytes inside a patch, a <b>big global model</b> runs over patches</td><td>fewer positions for the big model; the cut points are fixed, not content-aware</td></tr>
+    <tr><td><b>Dynamic patches</b> (e.g. Byte Latent Transformer)</td><td>a small model estimates how <b>unpredictable the next byte is</b>; start a new patch where it is surprising, so easy text gets long patches and hard text gets short ones</td><td>spends compute where the text is hard; more moving parts</td></tr>
+  </table>
+  </div>
+  <div class="callout good"><b>Picture it:</b>
+    <div class="wordrow"><span class="freq" style="min-width:110px"><b>bytes</b></span><span class="chip">t</span><span class="chip">h</span><span class="chip">e</span><span class="chip">␣</span><span class="chip">c</span><span class="chip">a</span><span class="chip">t</span><span class="chip">␣</span><span class="chip">s</span><span class="chip">a</span><span class="chip">t</span><span class="caption">11 positions for the big model</span></div>
+    <div class="wordrow"><span class="freq" style="min-width:110px"><b>fixed patches (4)</b></span><span class="chip new">the␣</span><span class="chip new">cat␣</span><span class="chip new">sat</span><span class="caption">3 positions for the big model</span></div>
+    <div class="wordrow"><span class="freq" style="min-width:110px"><b>BPE tokens</b></span><span class="chip new">the</span><span class="chip new">␣cat</span><span class="chip new">␣sat</span><span class="caption">3 positions, from a learned vocab</span></div>
+  </div>
+  <p class="caption">These are active research (illustrative picture above). Mainstream LLMs still use a learned subword vocab. A good interview answer: "bytes remove tokenizer quirks but cost sequence length, so the open problem is getting subword-like efficiency without a fixed vocab."</p>
+  <p class="caption">Unicode normalization (NFC / NFKC) is a related topic: some tokenizers normalize text first (for example SentencePiece's default). It makes visually identical strings share one byte form but can change the meaning of some characters (e.g. <code>x²</code> → <code>x2</code>). Low priority unless you work on multilingual data.</p>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: Beyond BPE</h2>
+  <p class="caption">Background questions, built from this page (general knowledge, not the handout). 10 questions.</p>
+<h4>Algorithms: BPE, WordPiece, Unigram</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> BPE merges the most frequent pair. WordPiece uses the score count(AB) / (count(A) x count(B)). Why can the score pick a different pair? What is the idea behind it?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Frequency alone prefers pairs made of very common pieces. They are frequent just because each piece is frequent. The WordPiece score divides by the counts of the two parts. So it prefers a pair whose parts appear together more often than chance would suggest. That is a likelihood-style gain.</p>
+    <p>Example: two very common pieces can have a high pair count but a low score. A rarer pair that almost always appears together can have a lower count but a higher score.</p>
+    <p><b>Strong candidates also mention:</b> in practice the algorithms give similar quality. Vocab size, training data and pre-tokenizer rules matter more.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Compare how BPE, WordPiece and Unigram LM encode a new word that was not in the training data. What is the main difference in direction between BPE and Unigram?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>BPE</b>: replay the learned merges in order on the word's pieces.</li>
+      <li><b>WordPiece</b>: greedy longest match from the left. Pieces after the first one get a <code>##</code> prefix. If no piece matches, it can output an unknown token.</li>
+      <li><b>Unigram LM</b>: each token has a probability. Find the segmentation with the highest total probability, using Viterbi (dynamic programming). It can also sample other segmentations.</li>
+    </ul>
+    <p>Direction: BPE builds up (start small, merge). Unigram goes down (start with a big vocab and prune tokens whose removal hurts the corpus likelihood least).</p>
+    <p><b>Strong candidates also mention:</b> sampling segmentations during training acts as a regularizer. Encoding is still deterministic by default.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What is the difference between byte-level BPE and SentencePiece BPE with byte fallback? Can either fail on unusual input?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Byte-level BPE starts from the 256 bytes. Every string can be written, so there is never an unknown token.</p>
+    <p>SentencePiece BPE starts from characters, and spaces become a visible mark. With byte fallback, only rare characters not in the vocab are written as raw bytes. So it also never fails, but the base alphabet is characters plus a few bytes.</p>
+    <p>Without byte fallback, a character-based vocab can produce unknown tokens, and the original text is lost.</p>
+    <p><b>Strong candidates also mention:</b> the practical difference is where the 256 byte entries go and how common characters in many languages get a single token from the start.</p>
+  </div></details>
+</div>
+
+<h4>How tokenization shows up in LLM behaviour</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> A model counts the letters in "strawberry" wrongly and makes mistakes in long addition. How is the tokenizer involved in each case, and what can a tokenizer designer do?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>Letters</b>: the model sees tokens such as one piece for "str" and one for "awberry", not single letters. It must learn the spelling of each token indirectly.</li>
+      <li><b>Arithmetic</b>: numbers are cut into arbitrary chunks, for example 12345 as 123 and 45. The digits do not line up by place value, so the model cannot easily use a simple column rule.</li>
+    </ul>
+    <p>A designer can split numbers into single digits, so every number has the same simple structure. For spelling, the user can ask the model to write the word letter by letter first.</p>
+    <p><b>Strong candidates also mention:</b> digit splitting makes number sequences longer, which costs more compute. It is a trade-off.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> A user writes in a language that is rare in the tokenizer training data. Why is it more expensive for them, and how can the designer reduce this?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>UTF-8 uses 2 to 4 bytes per character for many scripts. The merges were learned mostly from English, so such text is split into many small pieces. More tokens per word (high "fertility") means higher price, less text in the context window and slower generation. It can also lower quality.</p>
+    <p>Ways to reduce it:</p>
+    <ul>
+      <li>Put more text in those languages into the tokenizer training data.</li>
+      <li>Use a bigger vocab, so there is room for their common pieces.</li>
+      <li>Check the token count per word in each language as a metric before release.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> a bigger vocab has costs, and changing the tokenizer later is not possible without retraining the model.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> A prompt ends with a space, like "The capital of France is " and the answer quality drops. Why?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>In this kind of tokenizer, the space is usually at the front of the next word. So " Paris" is one token. When the prompt ends with a space, that space becomes its own token. The model rarely saw a lone space followed by a word without a space during training, so the situation is unusual.</p>
+    <p>The fix is to remove the trailing space and let the model produce the space as part of the next token.</p>
+    <p><b>Strong candidates also mention:</b> "cat" and " cat" are different tokens with different embeddings, so small changes in whitespace can change the output.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> What is a glitch (undertrained) token? How can a token exist in the vocab and still be almost never seen by the model?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>The tokenizer is trained on one text collection, and the language model on another, or on a filtered version. A string can be frequent in the first one and almost absent in the second. The token gets an id and an embedding row, but the row gets few or no useful updates. Its embedding stays close to the random start.</p>
+    <p>When such a token appears in a prompt, the model has no good idea what it means, and the output can be strange.</p>
+    <p><b>Strong candidates also mention:</b> the fix is to train the tokenizer on the same data (after filtering) as the model, and to scan the vocab for tokens with very low counts in the model data.</p>
+  </div></details>
+</div>
+
+<h4>Design decisions</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Why can't you swap in a different tokenizer after a model is trained? Two models have different tokenizers. How do you compare their quality fairly?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Embedding row i belongs to token id i. With a new tokenizer, id i means a different string, so every row is wrong and the model is broken. The output layer has the same problem.</p>
+    <p>Loss per token is not comparable, because a model with a bigger vocab uses fewer tokens for the same text, and each token is harder to predict. Compare per byte instead. Add up the loss over the whole text (in bits) and divide by the number of bytes of the text. This is bits-per-byte. It does not depend on how the text is cut into tokens.</p>
+    <p><b>Strong candidates also mention:</b> use the same evaluation text for both models.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> What does a pure byte model (vocab of 256) gain and lose compared with a subword model? How do patching ideas try to get the best of both?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>Gains</b>: no tokenizer quirks (no glitch tokens, no token tax by script, no unknown input), and one simple vocab.</li>
+      <li><b>Loses</b>: sequences are about 3 to 4 times longer, so attention and memory cost much more, and the model must learn spelling and word structure itself.</li>
+      <li><b>Patching</b>: a small model reads the bytes cheaply and groups them into patches, and a large model runs only over the patches. The expensive part sees fewer positions.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> this is active research, and mainstream models still use a learned subword vocab.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl vhard">Very hard</span> You must choose the vocab size for a new, fairly small model that will serve many languages. Which effects push the size up, which push it down, and how would you decide?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p><b>Up:</b> a bigger vocab gives fewer tokens per text, so shorter sequences, cheaper attention, more text in the context, and a lower token tax for languages with little data.</p>
+    <p><b>Down:</b></p>
+    <ul>
+      <li>The embedding table (and the output layer) has one row per token. For a small model, a huge vocab can take a large part of all parameters.</li>
+      <li>Rare tokens appear few times in the model data, so their rows are undertrained. This risks glitch tokens.</li>
+      <li>The output layer must score every token at each step, which costs compute.</li>
+    </ul>
+    <p>To decide: train tokenizers of a few sizes on the same data, measure tokens per word in each language and the share of parameters in the embeddings, and check how many tokens are rare in the model data. Pick the size where the gains in sequence length flatten out.</p>
+    <p><b>Strong candidates also mention:</b> the choice is frozen after training, so it deserves care. Compare candidate models with bits-per-byte, not loss per token.</p>
+  </div></details>
+</div>
+
+</section>
+
+
+<nav class="pager">
+  <a href="encode-decode.html"><small>← Previous</small>Encode / decode</a>
+  <span class="next"><small>Next →</small>Transformer (soon)</span>
+</nav>
+
+</div>
+</body>
+</html>

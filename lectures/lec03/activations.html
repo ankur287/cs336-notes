@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Activations and gating (SwiGLU)</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  pre .c { color: var(--muted); }
+  pre .up { color: var(--green); font-weight: 700; }
+  pre .down { color: var(--red); font-weight: 700; }
+  .fig { width: 100%; max-width: 680px; display: block; margin: 12px auto 4px; }
+  .fig text { font-family: inherit; fill: var(--ink); }
+  .fig .mut { fill: var(--muted); }
+  .story { font-size: 13px; font-weight: 700; color: var(--violet); text-transform: uppercase; letter-spacing: .05em; margin: 34px 0 -18px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec03">🏗️ Lecture 3: Architecture</a><span class="sep">›</span>
+  <span>Activations and gating</span>
+</nav>
+
+<section class="topic" id="lec03-act">
+  <span class="tag">Lecture 3 · Architecture · 2</span>
+  <h2>Activations and gating: from ReLU to SwiGLU</h2>
+  <div class="date">Written Dec 2026 · told as a story, in plain English</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li>The FFN does three things to each token: <b>widen → activation → shrink back</b>.</li>
+      <li>An <b>activation</b> decides, for each hidden number, how much passes. ReLU: positive passes, negative → 0.</li>
+      <li><b>Swish and GeLU</b> = <code>z × (an S-curve from 0 to 1)</code>. Same as ReLU at both ends, smooth near zero → no dead units, steadier gradients. Small gains.</li>
+      <li><b>Gating (SwiGLU)</b>: widen <b>twice</b> and multiply. <b>Swish decides IF a number gets through; the gate (a plain, unbounded <code>x·V</code>) decides HOW MUCH and which direction</b>: up, down, zero or flipped. Consistent gains, now the default.</li>
+      <li><b>How wide?</b> Plain FFN: <code>d_ff = 4 × d_model</code> (a habit from the 2017 paper). Gated FFN: <code>d_ff = 8/3 × d_model</code>, so the extra matrix doesn't make the model bigger.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>SwiGLU with d_ff = 8/3</b></td><td>quality</td><td>➖ same FLOPs (8/3 rule)</td><td>➖ same params</td><td>➖</td><td>➖</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>The story</b>
+    <a href="#s1">1 · The FFN</a>
+    <a href="#s2">2 · What an activation does</a>
+    <a href="#s3">3 · Smooth: Swish and GeLU</a>
+    <a href="#s4">4 · Why smooth helps</a>
+    <a href="#s5">5 · The gate</a>
+    <a href="#s6">6 · How wide? 4× and 8/3</a>
+    <a href="#s7">7 · Who uses what</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="s1"><span class="num">1</span>Every block has a feedforward layer (FFN)</h3>
+  <p>After attention, each token is a vector of size <code>d_model</code>. (The embedding size <b>is</b> <code>d_model</code>: each token stays that size through every layer.) The FFN then does three things to each token:</p>
+  <div class="pipe">
+    <div class="stage"><b>Widen</b>× W1 · d_model → d_ff</div>
+    <div class="stage now"><b>Activation</b>decide what passes</div>
+    <div class="stage"><b>Shrink back</b>× W2 · d_ff → d_model</div>
+  </div>
+<pre><span class="c">Example: 10K tokens, d_model = 512, d_ff = 4 × 512 = 2048</span>
+
+after attention:   10K × 512
+× W1 (512 × 2048): 10K × 2048     <span class="c">← widen</span>
+activation:        10K × 2048
+× W2 (2048 × 512): 10K × 512      <span class="c">← shrink back</span></pre>
+
+  <h3 id="s2"><span class="num">2</span>What an activation does</h3>
+  <p>Widening gives each token a list of hidden numbers. The activation looks at <b>each number on its own</b> and decides how much of it passes.</p>
+<pre>x · W1  =  [ 3.0,  -2.0,  0.5,  -0.1 ]
+ReLU    →  [ 3.0,   0,    0.5,   0   ]    <span class="c">← positive passes, negative becomes 0</span></pre>
+  <p><b>Key point:</b> each number decides for itself. 3.0 passes <i>because it is 3.0</i>. Hold on to this, because the gate (step 5) changes it.</p>
+
+  <h3 id="s3"><span class="num">3</span>Smooth versions: Swish and GeLU</h3>
+  <p>ReLU is a <b>hard switch</b>: it multiplies each number by exactly 0 or exactly 1. Swish and GeLU are a <b>soft dimmer</b>:</p>
+<pre>Swish(z) = z × sigmoid(z)      <span class="c">← sigmoid: an S-curve from 0 to 1</span>
+GeLU(z)  = z × Φ(z)            <span class="c">← Φ: a very similar S-curve, slightly steeper</span></pre>
+  <p>The S-curve says <b>how much of z to let through</b>. Swish and GeLU are the same idea with a slightly different S-curve; they behave almost the same.</p>
+  <div class="scroll">
+  <table>
+    <tr><th>z</th><th>sigmoid(z)</th><th>Swish = z × sigmoid(z)</th><th>ReLU</th><th>What happens</th></tr>
+    <tr><td>very negative (−10)</td><td>≈ 0</td><td>≈ 0</td><td>0</td><td>blocked, same as ReLU</td></tr>
+    <tr><td>a little negative (−1)</td><td>0.27</td><td>−0.27</td><td>0</td><td>small leak below zero (the dip)</td></tr>
+    <tr><td>0</td><td>0.5</td><td>0</td><td>0</td><td></td></tr>
+    <tr><td>a little positive (+1)</td><td>0.73</td><td>0.73</td><td>1</td><td>mostly passed</td></tr>
+    <tr><td>very positive (+10)</td><td>≈ 1</td><td>≈ 10</td><td>10</td><td>fully passed, same as ReLU</td></tr>
+  </table>
+  </div>
+  <svg class="fig" viewBox="0 0 680 270" role="img" aria-label="ReLU vs Swish: identical far from zero, Swish is smooth near zero with a small dip below zero">
+    <line x1="80" y1="190" x2="600" y2="190" stroke="var(--line)" stroke-width="1"/>
+    <line x1="340" y1="30" x2="340" y2="230" stroke="var(--line)" stroke-width="1"/>
+    <path d="M80.0 190.0 L83.2 190.0 L86.5 190.0 L89.8 190.0 L93.0 190.0 L96.2 190.0 L99.5 190.0 L102.8 190.0 L106.0 190.0 L109.3 190.0 L112.5 190.0 L115.7 190.0 L119.0 190.0 L122.2 190.0 L125.5 190.0 L128.8 190.0 L132.0 190.0 L135.2 190.0 L138.5 190.0 L141.8 190.0 L145.0 190.0 L148.2 190.0 L151.5 190.0 L154.8 190.0 L158.0 190.0 L161.2 190.0 L164.5 190.0 L167.8 190.0 L171.0 190.0 L174.2 190.0 L177.5 190.0 L180.8 190.0 L184.0 190.0 L187.2 190.0 L190.5 190.0 L193.8 190.0 L197.0 190.0 L200.2 190.0 L203.5 190.0 L206.8 190.0 L210.0 190.0 L213.2 190.0 L216.5 190.0 L219.8 190.0 L223.0 190.0 L226.2 190.0 L229.5 190.0 L232.8 190.0 L236.0 190.0 L239.2 190.0 L242.5 190.0 L245.8 190.0 L249.0 190.0 L252.2 190.0 L255.5 190.0 L258.8 190.0 L262.0 190.0 L265.2 190.0 L268.5 190.0 L271.8 190.0 L275.0 190.0 L278.2 190.0 L281.5 190.0 L284.8 190.0 L288.0 190.0 L291.2 190.0 L294.5 190.0 L297.8 190.0 L301.0 190.0 L304.2 190.0 L307.5 190.0 L310.8 190.0 L314.0 190.0 L317.2 190.0 L320.5 190.0 L323.8 190.0 L327.0 190.0 L330.2 190.0 L333.5 190.0 L336.8 190.0 L340.0 190.0 L343.2 188.0 L346.5 186.0 L349.8 184.0 L353.0 182.0 L356.2 180.0 L359.5 178.0 L362.8 176.0 L366.0 174.0 L369.2 172.0 L372.5 170.0 L375.8 168.0 L379.0 166.0 L382.2 164.0 L385.5 162.0 L388.8 160.0 L392.0 158.0 L395.2 156.0 L398.5 154.0 L401.8 152.0 L405.0 150.0 L408.2 148.0 L411.5 146.0 L414.8 144.0 L418.0 142.0 L421.2 140.0 L424.5 138.0 L427.8 136.0 L431.0 134.0 L434.2 132.0 L437.5 130.0 L440.8 128.0 L444.0 126.0 L447.2 124.0 L450.5 122.0 L453.8 120.0 L457.0 118.0 L460.2 116.0 L463.5 114.0 L466.8 112.0 L470.0 110.0 L473.2 108.0 L476.5 106.0 L479.8 104.0 L483.0 102.0 L486.2 100.0 L489.5 98.0 L492.8 96.0 L496.0 94.0 L499.2 92.0 L502.5 90.0 L505.8 88.0 L509.0 86.0 L512.2 84.0 L515.5 82.0 L518.8 80.0 L522.0 78.0 L525.2 76.0 L528.5 74.0 L531.8 72.0 L535.0 70.0 L538.2 68.0 L541.5 66.0 L544.8 64.0 L548.0 62.0 L551.2 60.0 L554.5 58.0 L557.8 56.0 L561.0 54.0 L564.2 52.0 L567.5 50.0 L570.8 48.0 L574.0 46.0 L577.2 44.0 L580.5 42.0 L583.8 40.0 L587.0 38.0 L590.2 36.0 L593.5 34.0 L596.8 32.0 L600.0 30.0" fill="none" stroke="var(--muted)" stroke-width="2.5" stroke-dasharray="6 4"/>
+    <path d="M80.0 192.9 L83.2 193.0 L86.5 193.1 L89.8 193.2 L93.0 193.3 L96.2 193.4 L99.5 193.6 L102.8 193.7 L106.0 193.8 L109.3 194.0 L112.5 194.1 L115.7 194.2 L119.0 194.4 L122.2 194.5 L125.5 194.7 L128.8 194.9 L132.0 195.0 L135.2 195.2 L138.5 195.3 L141.8 195.5 L145.0 195.7 L148.2 195.9 L151.5 196.0 L154.8 196.2 L158.0 196.4 L161.2 196.6 L164.5 196.8 L167.8 197.0 L171.0 197.2 L174.2 197.4 L177.5 197.6 L180.8 197.8 L184.0 198.0 L187.2 198.2 L190.5 198.4 L193.8 198.6 L197.0 198.8 L200.2 199.0 L203.5 199.2 L206.8 199.4 L210.0 199.5 L213.2 199.7 L216.5 199.9 L219.8 200.1 L223.0 200.2 L226.2 200.4 L229.5 200.5 L232.8 200.6 L236.0 200.8 L239.2 200.9 L242.5 200.9 L245.8 201.0 L249.0 201.1 L252.2 201.1 L255.5 201.1 L258.8 201.1 L262.0 201.1 L265.2 201.1 L268.5 201.0 L271.8 200.9 L275.0 200.8 L278.2 200.6 L281.5 200.4 L284.8 200.2 L288.0 199.9 L291.2 199.6 L294.5 199.3 L297.8 198.9 L301.0 198.5 L304.2 198.0 L307.5 197.6 L310.8 197.0 L314.0 196.4 L317.2 195.8 L320.5 195.1 L323.8 194.4 L327.0 193.6 L330.2 192.8 L333.5 191.9 L336.8 191.0 L340.0 190.0 L343.2 189.0 L346.5 187.9 L349.8 186.8 L353.0 185.6 L356.2 184.4 L359.5 183.1 L362.8 181.8 L366.0 180.4 L369.2 179.0 L372.5 177.6 L375.8 176.0 L379.0 174.5 L382.2 172.9 L385.5 171.3 L388.8 169.6 L392.0 167.9 L395.2 166.2 L398.5 164.4 L401.8 162.6 L405.0 160.8 L408.2 158.9 L411.5 157.0 L414.8 155.1 L418.0 153.1 L421.2 151.1 L424.5 149.1 L427.8 147.1 L431.0 145.1 L434.2 143.0 L437.5 140.9 L440.8 138.9 L444.0 136.8 L447.2 134.6 L450.5 132.5 L453.8 130.4 L457.0 128.2 L460.2 126.1 L463.5 123.9 L466.8 121.7 L470.0 119.5 L473.2 117.4 L476.5 115.2 L479.8 113.0 L483.0 110.8 L486.2 108.6 L489.5 106.4 L492.8 104.2 L496.0 102.0 L499.2 99.8 L502.5 97.6 L505.8 95.4 L509.0 93.2 L512.2 91.0 L515.5 88.8 L518.8 86.6 L522.0 84.4 L525.2 82.2 L528.5 80.0 L531.8 77.9 L535.0 75.7 L538.2 73.5 L541.5 71.3 L544.8 69.2 L548.0 67.0 L551.2 64.9 L554.5 62.7 L557.8 60.5 L561.0 58.4 L564.2 56.2 L567.5 54.1 L570.8 52.0 L574.0 49.8 L577.2 47.7 L580.5 45.6 L583.8 43.4 L587.0 41.3 L590.2 39.2 L593.5 37.1 L596.8 35.0 L600.0 32.9" fill="none" stroke="var(--violet)" stroke-width="3"/>
+    <text class="mut" x="600" y="208" font-size="12" text-anchor="end">z →</text>
+    <text class="mut" x="80" y="208" font-size="12">−4</text>
+    <text class="mut" x="346" y="208" font-size="12">0</text>
+    <text class="mut" x="584" y="182" font-size="12" text-anchor="end">+4</text>
+    <rect x="96" y="44" width="14" height="4" fill="var(--muted)"/><text x="116" y="50" font-size="13">ReLU (hard corner)</text>
+    <rect x="96" y="66" width="14" height="4" fill="var(--violet)"/><text x="116" y="72" font-size="13">Swish (smooth, small dip)</text>
+    <text class="mut" x="340" y="258" font-size="13" text-anchor="middle">Same at both ends. Only the bend near zero is different.</text>
+  </svg>
+
+  <h3 id="s4"><span class="num">4</span>Why smooth helps training</h3>
+  <p>Training updates weights using gradients, and gradients pass through the activation's <b>slope</b>.</p>
+  <ul>
+    <li><b>No dead units.</b> ReLU's slope is exactly 0 for negatives. If a unit's input is negative for every example, it gets zero gradient, its weights never change, and it's <b>stuck forever</b>. Swish's slope for small negatives is small but not zero, so the unit can recover.</li>
+    <li><b>Steadier updates.</b> ReLU's slope jumps from 0 to 1 at one point. Swish's slope changes gradually, so gradients change gradually.</li>
+  </ul>
+  <div class="callout warn"><b>Be honest in interviews:</b> these are <b>small</b> effects. GPT-3 trained fine with GeLU and older models with ReLU. The bigger gain comes from the gate.</div>
+
+  <h3 id="s5"><span class="num">5</span>The gate: a separate volume knob</h3>
+  <p>In step 2, each number decided for itself. A gate <b>splits that job in two</b>. Widen the token <b>twice</b>, with two different weight matrices, then multiply:</p>
+  <div class="pipe">
+    <div class="stage now"><b>Copy A: content</b>Swish(x · W1) · "what is this number saying?"</div>
+    <div class="stage now"><b>Copy B: gate</b>x · V · "how much should it count right now?"</div>
+    <div class="stage"><b>Multiply</b>A × B, number by number</div>
+    <div class="stage"><b>Shrink back</b>× W2</div>
+  </div>
+<pre>content = [ 3.0,  -2.0,  0.5,  -0.1 ]
+gate    = [ 0.1,   0,    2.0,   1.0 ]     <span class="c">← computed separately, from the same token</span>
+output  = [ 0.3,   0,    1.0,  -0.1 ]
+
+3.0 was big   → turned <span class="down">down</span> (× 0.1)
+0.5 was small → turned <span class="up">up</span>   (× 2.0)</pre>
+  <ul>
+    <li><b>Without a gate:</b> "pass me if I'm big."</li>
+    <li><b>With a gate:</b> "a separate learned signal decides how much of me passes." The model learns <code>V</code> to pick <b>which hidden numbers matter for this token</b>, independently of how big they are.</li>
+    <li>Why it helps: multiplying two projections lets a unit fire strongly <b>only when both agree</b> ("feature A <i>and</i> context B"). More expressive for the same size.</li>
+  </ul>
+<pre>SwiGLU(x) = ( Swish(x·W1) ⊗ (x·V) ) · W2      <span class="c">⊗ = multiply number by number</span>
+GeGLU(x)  = ( GeLU(x·W1)  ⊗ (x·V) ) · W2</pre>
+  <h4 style="margin:22px 0 6px">Who does what: Swish first, then the gate</h4>
+  <p>The gate branch has <b>no activation</b>: it's a plain <code>x · V</code>, so it can be <b>any number</b> (big, small, zero, negative). Swish on the content branch is limited (≈ 0 for negatives, a small dip only). They work <b>in order</b>:</p>
+  <ol>
+    <li><b>Swish decides IF a number gets through.</b> Very negative → ≈ 0 → <b>blocked for good</b>. No gate can bring it back, because 0 × anything = 0.</li>
+    <li><b>The gate decides HOW MUCH, and WHICH DIRECTION</b>, for the numbers Swish let through: turn up, turn down, zero, or flip.</li>
+  </ol>
+<pre>content (Swish)   gate    output
+     0       ×    5.0  =   0      <span class="c">← blocked by Swish, gate can't help</span>
+     2.0     ×    0.1  =   0.2    <span class="c">← gate turns it down</span>
+     2.0     ×    3.0  =   6.0    <span class="c">← gate boosts it</span>
+     2.0     ×   −1.5  =  −3.0    <span class="c">← gate flips it</span></pre>
+  <div class="callout good"><b>In one line:</b> the activation is an on/off switch that decides by itself; the gate is a learned volume knob (up, down, zero or negative) for whatever got through.</div>
+  <p class="caption">History: in the original GLU (2016) the gate had a sigmoid, so it was limited to 0 to 1. In SwiGLU the Swish moved to the content branch and the gate became a plain, unbounded multiplier.</p>
+
+  <p><b>Shapes:</b> <code>V</code> has the same shape as <code>W1</code> (<code>d_model × d_ff</code>), so <code>x·V</code> has the same shape as <code>x·W1</code>. That's what lets you multiply them number by number.</p>
+
+  <h3 id="s6"><span class="num">6</span>How wide? The 4× rule and the 8/3 rule</h3>
+  <p><b>The usual question:</b> how much should the FFN widen? <b>Rule of thumb: <code>d_ff = 4 × d_model</code>.</b></p>
+  <ul>
+    <li>It comes from the <b>original 2017 Transformer</b> (512 → 2048). Everyone copied it, and it kept working.</li>
+    <li>It's <b>not an optimum</b>: experiments (Kaplan et al. 2020) show quality is about the same for any ratio from roughly 1 to 10. T5 (11B) even used 64× and was fine.</li>
+  </ul>
+  <p><b>The problem with the gate:</b> it adds a third matrix. Keeping <code>d_ff = 4 × d_model</code> would make the FFN 50% bigger. So make <code>d_ff</code> a bit smaller until the size matches:</p>
+<pre><span class="c">d_model = 512</span>
+plain, d_ff = 2048:   W1 + W2      = 2 × 512 × 2048 ≈ 2.1M weights
+gated, d_ff = 2048:   W1 + V + W2  = 3 × 512 × 2048 ≈ 3.1M   <span class="down">← 50% bigger</span>
+gated, d_ff = 1365:   W1 + V + W2  = 3 × 512 × 1365 ≈ 2.1M   <span class="up">← same as plain</span>
+
+<span class="c">In general:</span>  2 × d_model × 4·d_model = 3 × d_model × d_ff   →   <b>d_ff = 8/3 × d_model</b> (≈ 2.67×)</pre>
+  <ul>
+    <li>The <b>8</b> is "2 matrices × 4". The <b>3</b> is "now there are 3 matrices".</li>
+    <li>Same parameters → <b>same memory and same FLOPs</b> as the plain FFN. The gate's gain comes at no extra cost (just one cheap multiply).</li>
+    <li>Real example: LLaMA-7B has d_model 4096 and d_ff ≈ 11008, about 2.7 × 4096.</li>
+  </ul>
+
+  <h3 id="s7"><span class="num">7</span>Who uses what</h3>
+  <div class="scroll">
+  <table>
+    <tr><th>Activation</th><th>Models</th></tr>
+    <tr><td>ReLU</td><td>original Transformer, T5, OPT</td></tr>
+    <tr><td>GeLU</td><td>GPT-1/2/3, BLOOM</td></tr>
+    <tr><td><b>SwiGLU</b></td><td><b>LLaMA, PaLM, Mistral, most models since 2023</b></td></tr>
+    <tr><td>GeGLU</td><td>T5 v1.1, Gemma</td></tr>
+  </table>
+  </div>
+  <p>Gating isn't required (GPT-3 is not gated), but papers show <b>consistent, modest gains</b>, so it's now the default.</p>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: Activations and gating</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 7 questions, following the story.</p>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl easy">Easy</span> What does the feedforward layer in a Transformer block do, and what are the shapes of its weights?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>For each token separately: widen from <code>d_model</code> to <code>d_ff</code> (W1: d_model × d_ff), apply an activation, shrink back to <code>d_model</code> (W2: d_ff × d_model). Usually <code>d_ff = 4 × d_model</code>.</p>
+    <p><b>Strong candidates also mention:</b> attention mixes information <i>across</i> tokens, the FFN processes each token <i>on its own</i>, and the FFN holds most of each block's parameters.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What are Swish and GeLU, and how do they differ from ReLU?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Both are <code>z × (an S-curve from 0 to 1)</code>: Swish uses sigmoid, GeLU uses the normal CDF (a very similar S-curve). Far from zero they match ReLU (≈ 0 for very negative, ≈ z for very positive). Near zero they're smooth instead of having a corner, and they dip slightly below zero for small negative inputs.</p>
+    <p><b>Strong candidates also mention:</b> Swish is a "self-gate": z decides how much of itself passes.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Why might a smooth activation train better than ReLU? How big is the effect?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>ReLU's slope is exactly 0 for negative inputs, so a unit that's always negative gets no gradient and can "die". Smooth activations give a small nonzero gradient there, so units can recover. Their slope also changes gradually instead of jumping from 0 to 1, so updates are steadier.</p>
+    <p>The effect is modest: GPT-3 used GeLU and older models ReLU without problems. Most of the modern gain comes from gating.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What is a gated linear unit (GLU)? Explain SwiGLU intuitively.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Instead of one projection followed by an activation, compute two projections of the same input and multiply them number by number: <code>SwiGLU(x) = (Swish(x·W1) ⊗ x·V)·W2</code>. The first branch is the content; the second is a learned, input-dependent volume knob that decides how much of each hidden number passes.</p>
+    <p><b>Strong candidates also mention:</b> without a gate, each hidden number decides for itself ("pass if I'm big"); with a gate, a separate signal decides, which lets units respond to combinations of features (A <i>and</i> B).</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Gated FFNs usually set d_ff ≈ 8/3 × d_model instead of 4 × d_model. Derive this.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>A plain FFN has 2 matrices of size d_model × 4·d_model = 8·d_model² parameters. A gated FFN has 3 matrices (W1, V, W2) of size d_model × d_ff = 3·d_model·d_ff. Setting them equal: <code>3·d_model·d_ff = 8·d_model²</code> → <code>d_ff = 8/3 · d_model</code>.</p>
+    <p><b>Strong candidates also mention:</b> this keeps parameters, memory and FLOPs the same, so gated vs plain is a fair comparison. LLaMA-7B: 4096 → ~11008.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Why is d_ff = 4 × d_model the standard? Is it optimal?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>It comes from the original Transformer (512 → 2048) and has been copied ever since. It's not a sharp optimum: experiments show quality is nearly flat for ratios from about 1 to 10, and T5 11B used 64× successfully. 4× is a safe default inside that flat region.</p>
+    <p><b>Strong candidates also mention:</b> the exact choice is often set by hardware efficiency (sizes that are multiples of 64 or 128) more than by quality.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Does switching from a GeLU FFN to a SwiGLU FFN increase compute or memory?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Not if you shrink d_ff to 8/3 × d_model. Parameters are the same, so weight, gradient and optimizer memory are the same, and matmul FLOPs (2 × tokens × params) are the same. The only extra is one elementwise multiply, which is cheap in FLOPs (though memory-bound). Activation memory is about the same.</p>
+    <p><b>Strong candidates also mention:</b> if you kept d_ff at 4× and added V, the FFN would be 1.5× the parameters and FLOPs, which is an unfair comparison.</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <a href="normalization.html"><small>← Previous</small>Normalization</a>
+  <a class="next" href="position-embeddings.html"><small>Next →</small>Position embeddings: PE to RoPE</a>
+</nav>
+
+</div>
+</body>
+</html>

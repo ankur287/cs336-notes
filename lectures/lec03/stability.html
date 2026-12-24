@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stability tricks: z-loss and QK-norm</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  pre .c { color: var(--muted); }
+  pre .up { color: var(--green); font-weight: 700; }
+  pre .down { color: var(--red); font-weight: 700; }
+  .stackmap { display: flex; flex-direction: column; gap: 6px; max-width: 520px; margin: 14px auto; }
+  .stackmap .row { display: flex; align-items: center; gap: 10px; }
+  .stackmap .n { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; background: var(--green); color: #fff; }
+  .stackmap .n.q { background: var(--violet); }
+  .stackmap .b { flex: 1; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); font-size: 14px; }
+  .stackmap .b.norm { background: var(--green-soft); border-color: transparent; color: var(--green); font-weight: 700; }
+  .stackmap .b.qk { background: var(--violet-soft); border-color: transparent; color: var(--violet); font-weight: 700; }
+  .stackmap .sep { text-align: center; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec03">🏗️ Lecture 3: Architecture</a><span class="sep">›</span>
+  <span>Stability tricks</span>
+</nav>
+
+<section class="topic" id="lec03-stability">
+  <span class="tag">Lecture 3 · Architecture · 5</span>
+  <h2>Stability tricks: z-loss and QK-norm</h2>
+  <div class="date">Written Dec 2026 · concepts over exact numbers</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li>Big runs sometimes <b>blow up</b> (sudden loss spikes). The usual culprit is <b>softmax</b>: exp of a big number is enormous → overflow, or saturation (one value ≈ 1, rest ≈ 0) → vanishing gradients.</li>
+      <li>Two softmaxes, two fixes: <b>z-loss</b> for the output softmax, <b>QK-norm</b> for the attention softmax.</li>
+      <li><b>z-loss:</b> softmax ignores a shared shift in logits, so they can drift huge. A tiny penalty on (log Z)² keeps them near 0. Predictions unchanged.</li>
+      <li><b>QK-norm:</b> scores grow with the size of q and k. Normalize q and k before the dot product so scores can't explode.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>z-loss</b></td><td>stability</td><td>➖ tiny extra</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b>QK-norm</b></td><td>stability</td><td>➖ tiny extra</td><td>➖</td><td>➖ tiny extra</td><td>➖</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#problem">1 · The problem</a>
+    <a href="#zloss">2 · z-loss</a>
+    <a href="#qknorm">3 · QK-norm</a>
+    <a href="#norms">4 · All the norms</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="problem"><span class="num">1</span>The problem: softmax</h3>
+  <ul>
+    <li>Large runs sometimes <b>blow up</b>: the loss suddenly spikes or diverges, wasting weeks of compute.</li>
+    <li>The usual culprit is <b>softmax</b>. It uses <code>exp()</code>, and exp of a big number is <b>enormous</b>: in bf16 it can overflow, or the softmax <b>saturates</b> (one value ≈ 1, the rest ≈ 0) and gradients vanish.</li>
+  </ul>
+  <div class="scroll">
+  <table>
+    <tr><th>Softmax</th><th>What it does</th><th>Fix</th></tr>
+    <tr><td><b>Output softmax</b></td><td>picks the next token from the vocabulary</td><td><b>z-loss</b></td></tr>
+    <tr><td><b>Attention softmax</b></td><td>how much each token looks at the others</td><td><b>QK-norm</b></td></tr>
+  </table>
+  </div>
+
+  <h3 id="zloss"><span class="num">2</span>Fix 1: z-loss (output softmax)</h3>
+  <p><b>A hidden weakness of softmax:</b> adding the same number to every logit doesn't change the probabilities.</p>
+<pre>logits [2, 1, 0]        →  probabilities [0.67, 0.24, 0.09]
+logits [102, 101, 100]  →  probabilities [0.67, 0.24, 0.09]     <span class="down">← same!</span></pre>
+  <p>So nothing in the normal loss stops the logits from <b>drifting upward together</b>. But <code>exp(102)</code> is astronomically large → numerical trouble.</p>
+<pre>Z    = sum of exp(logits)               <span class="c">← the softmax's denominator</span>
+loss = normal loss  +  α × (log Z)²      <span class="c">← α tiny, e.g. 0.0001 (PaLM)</span></pre>
+  <ul>
+    <li>The penalty pushes <b>log Z toward 0</b>, which keeps the logits in a <b>small, safe range</b>.</li>
+    <li><b>Predictions don't change</b>: the probabilities are the same either way; only the numbers stay safe.</li>
+    <li>Used in PaLM, Baichuan 2, DCLM, OLMo 2/3.</li>
+  </ul>
+
+  <h3 id="qknorm"><span class="num">3</span>Fix 2: QK-norm (attention softmax)</h3>
+  <p>An attention score is <code>q · k / √head_dim</code>, then softmax over the tokens. A dot product grows with <b>how big the vectors are</b>:</p>
+<pre>scores [3, 2, 1]        →  softmax [0.67, 0.24, 0.09]    <span class="up">← healthy: spread across tokens</span>
+q and k each grow 10×  →  scores grow 100× (10 × 10)
+scores [300, 200, 100]  →  softmax [1.00, 0.00, 0.00]    <span class="down">← saturated: all on one token</span></pre>
+  <ul>
+    <li>Saturated: attention locks onto one token, <b>gradients ≈ 0</b> for the rest (learning stalls), and small changes cause sudden jumps → <b>loss spikes</b>.</li>
+  </ul>
+<pre>q = Norm(x · W_Q)          <span class="c">← normalize q</span>
+k = Norm(x · W_K)          <span class="c">← normalize k</span>
+score = q · k / √head_dim</pre>
+  <ul>
+    <li>q and k always have a <b>controlled size</b>, so scores can't explode however the weights drift.</li>
+    <li>Used in OLMo 2, Gemma 2/3, Qwen 3, DCLM. Came from vision and multimodal models, where it fixed the same instability.</li>
+  </ul>
+
+  <h3 id="norms"><span class="num">4</span>All the norms in a modern block</h3>
+  <div class="stackmap">
+    <div class="row"><span class="b">x (from the previous block, on the residual highway)</span></div>
+    <div class="row"><span class="n">1</span><span class="b norm">Norm (pre-norm, before attention)</span></div>
+    <div class="row"><span class="n q">2</span><span class="b qk">Attention, with Norm on q and Norm on k (QK-norm)</span></div>
+    <div class="row"><span class="b">+ add back to the highway</span></div>
+    <div class="row"><span class="n">3</span><span class="b norm">Norm (pre-norm, before FFN)</span></div>
+    <div class="row"><span class="b">FFN (SwiGLU)</span></div>
+    <div class="row"><span class="b">+ add back to the highway → next block</span></div>
+    <div class="sep">… after the last block …</div>
+    <div class="row"><span class="n">4</span><span class="b norm">Final norm → output layer (vocab scores)</span></div>
+  </div>
+  <div class="scroll">
+  <table>
+    <tr><th>#</th><th>Where</th><th>Purpose</th><th>Who has it</th></tr>
+    <tr><td>1</td><td>before attention</td><td>pre-norm: clean residual highway</td><td>almost all modern models</td></tr>
+    <tr><td>2</td><td>on q and on k, inside attention</td><td>QK-norm: stop scores exploding</td><td>newer models (OLMo 2, Gemma 2/3, Qwen 3)</td></tr>
+    <tr><td>3</td><td>before FFN</td><td>pre-norm</td><td>almost all</td></tr>
+    <tr><td>4</td><td>once, after the last block</td><td>keep the final vector a sane size before vocab scores</td><td>almost all</td></tr>
+  </table>
+  </div>
+  <ul>
+    <li><b>LLaMA-style:</b> 1, 3, 4 (no QK-norm). <b>Qwen 3-style:</b> 1, 2, 3, 4.</li>
+    <li><b>Some add more:</b> Gemma 2/3 also normalize each sublayer's <b>output</b> before adding it back ("double norm", see the <a href="normalization.html">normalization page</a>), two more per block. All stay <b>off the residual highway</b>.</li>
+  </ul>
+
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: Stability tricks</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 5 questions.</p>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Why is softmax the usual source of training instability in Transformers?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Softmax exponentiates its inputs. Large inputs make exp() enormous, which can overflow in low precision, and make the softmax saturate: one output ≈ 1 and the rest ≈ 0. Saturated softmaxes have near-zero gradients for most entries and react sharply to small changes, which shows up as loss spikes. A Transformer has two: the output softmax over the vocabulary and the attention softmax over tokens.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> What is z-loss, and why doesn't it change the model's predictions?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>An extra loss term <code>α · (log Z)²</code>, where Z is the softmax denominator (sum of exp of the output logits) and α is tiny (~1e-4). Softmax is unchanged when the same constant is added to all logits, so the normal loss can't stop the logits from drifting up together. z-loss pushes log Z toward 0, keeping logits small and numerically safe. Since a shared shift doesn't change probabilities, predictions are unaffected.</p>
+    <p><b>Strong candidates also mention:</b> used in PaLM and several recent open models (OLMo 2, DCLM).</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What is QK-norm, and what problem does it solve?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Applying a norm (RMSNorm or LayerNorm) to the query and key vectors right before computing attention scores. Scores are dot products, which grow with the size of q and k; if those grow, scores become huge and the attention softmax saturates (one-hot attention, vanishing gradients, loss spikes). Normalizing q and k bounds the scores.</p>
+    <p><b>Strong candidates also mention:</b> it came from vision/multimodal models and is now in OLMo 2, Gemma 2/3 and Qwen 3.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> If q and k each grow by 10×, what happens to the attention scores and the softmax?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Scores grow 100× (10 × 10), since a dot product scales with the size of both vectors. Moderate scores like [3, 2, 1] (softmax ≈ [0.67, 0.24, 0.09]) become [300, 200, 100], and the softmax becomes ≈ [1, 0, 0]: all attention on one token, near-zero gradients elsewhere.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> List all the normalization layers in a modern LLM block and what each is for.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>Pre-norm before attention, and pre-norm before the FFN: keep the residual highway clean for stable gradients.</li>
+      <li>QK-norm on queries and keys (newer models): keep attention scores bounded.</li>
+      <li>A final norm after the last block, before the output layer.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> some models (Gemma 2/3) also normalize sublayer outputs before the residual add; none put a norm on the residual path itself.</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <a href="hyperparameters.html"><small>← Previous</small>Hyperparameters everyone agrees on</a>
+  <a class="next" href="attention-variants.html"><small>Next →</small>Attention variants</a>
+</nav>
+
+</div>
+</body>
+</html>

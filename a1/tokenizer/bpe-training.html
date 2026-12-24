@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BPE Training</title>
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#a1">Assignment 1</a><span class="sep">›</span>
+  <a href="../../index.html#a1-tokenizer">🔤 Tokenizer</a><span class="sep">›</span>
+  <span>BPE training</span>
+</nav>
+
+<section class="topic" id="a1-tokenizer-bpe-training">
+  <span class="tag">Assignment 1 · Tokenizer · §2.4–2.5 · problem train_bpe</span>
+  <h2>BPE training: the algorithm we built</h2>
+  <div class="date">Written Nov 2026 · naive version passes all 3 tests · re-code it yourself from this page</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li><b>Goal:</b> read a text file, learn a <b>vocab</b> (<code>int → bytes</code>) and an ordered list of <b>merges</b> (<code>[(bytes, bytes), …]</code>).</li>
+      <li><b>Two phases:</b> (1) <b>prepare</b>: vocab, read, split on special tokens, pre-tokenize, count chunks. (2) <b>merge loop</b>: count pairs → pick best → merge everywhere → record. Repeat <code>vocab_size − 256 − #special</code> times.</li>
+      <li><b>Key data structure:</b> a dict <code>{tuple of 1-byte bytes: count}</code> (the <code>low ×5</code> table). Keys are <b>tuples</b> (hashable), not lists.</li>
+      <li><b>Tie-break:</b> same count → pick the <b>lexicographically greater</b> pair.</li>
+      <li><b>Merges never cross a chunk</b>, and special tokens are cut out before counting.</li>
+    </ul>
+  </div>
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#spec">1 · Contract</a>
+    <a href="#pipeline">2 · Pipeline</a>
+    <a href="#prep">3 · Prepare</a>
+    <a href="#loop">4 · Merge loop</a>
+    <a href="#traps">5 · Traps I hit</a>
+    <a href="#checks">6 · Checks &amp; speed-up</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <div class="prob-head" id="p-train-bpe"><span class="pid">📝 Problem train_bpe (15 points)</span><span class="pq">Train a byte-level BPE tokenizer from a text file</span></div>
+
+  <h3 id="spec"><span class="num">1</span>The contract (inputs and outputs)</h3>
+  <div class="scroll">
+  <table>
+    <tr><th></th><th>Name</th><th>Type</th><th>Meaning</th></tr>
+    <tr><td>in</td><td><code>input_path</code></td><td>str</td><td>text file to train on</td></tr>
+    <tr><td>in</td><td><code>vocab_size</code></td><td>int</td><td>final vocab size, <b>including</b> 256 bytes + special tokens + merges</td></tr>
+    <tr><td>in</td><td><code>special_tokens</code></td><td>list[str]</td><td>e.g. <code>["&lt;|endoftext|&gt;"]</code>: hard boundaries, never merged, not counted</td></tr>
+    <tr><td>out</td><td><code>vocab</code></td><td>dict[int, bytes]</td><td>token ID → token bytes</td></tr>
+    <tr><td>out</td><td><code>merges</code></td><td>list[tuple[bytes, bytes]]</td><td>merges <b>in order of creation</b></td></tr>
+  </table>
+  </div>
+  <div class="callout good"><b>Number of merges</b> = <code>vocab_size − 256 − len(special_tokens)</code>. Example: 500 − 256 − 1 = <b>243</b>.</div>
+
+  <h3 id="pipeline"><span class="num">2</span>The pipeline at a glance</h3>
+  <div class="pipe">
+    <div class="stage"><b>1 · Vocab</b>IDs 0–255 = single bytes, then special tokens as bytes</div>
+    <div class="stage"><b>2 · Read</b>whole file → one string, split on special tokens → list of stories</div>
+    <div class="stage"><b>3 · Count chunks</b><code>PAT</code> regex → <code>{(b' ',b't',…): count}</code></div>
+  </div>
+  <div class="pipe">
+    <div class="stage now"><b>4a · Count pairs</b>adjacent pairs, weighted by chunk count</div>
+    <div class="stage now"><b>4b · Best pair</b>highest count, ties → greater pair</div>
+    <div class="stage now"><b>4c · Merge</b>glue the pair in every chunk, merge counts</div>
+    <div class="stage now"><b>4d · Record</b>new vocab entry + append to merges</div>
+  </div>
+  <p class="caption">Steps 4a–4d repeat. Stage 1–3 run once.</p>
+
+  <h3 id="prep"><span class="num">3</span>Phase 1: prepare (runs once)</h3>
+
+  <h4 style="margin:18px 0 6px">Step 1 · Build the vocab</h4>
+  <ol>
+    <li>Start with an empty dict. For each number 0…255 store <b>a one-byte <code>bytes</code> object</b> under that ID.</li>
+    <li>For each special token: the <b>next free ID is <code>len(vocab)</code></b>; store the token <b>encoded to UTF-8 bytes</b>.</li>
+  </ol>
+  <p class="caption">Check: with one special token, <code>len(vocab) == 257</code> and <code>vocab[256] == b"&lt;|endoftext|&gt;"</code>. The values must be plain <code>bytes</code>, not lists of bytes.</p>
+
+  <h4 style="margin:18px 0 6px">Step 2 · Read and split on special tokens</h4>
+  <ol>
+    <li>Open with <b><code>encoding="utf-8"</code></b>, read the whole file as one string.</li>
+    <li>If there are special tokens: build one pattern by <b>escaping each token</b> and joining with <code>|</code>, then <b>split</b> the string on it. The tokens disappear and you get a <b>list of stories</b>.</li>
+    <li>If there are none: the list is just <code>[whole string]</code>. (An empty pattern would shred the text between every character.)</li>
+  </ol>
+  <p class="caption">Why split first: no chunk may span two documents, and special tokens must not contribute to merge counts.</p>
+
+  <h4 style="margin:18px 0 6px">Step 3 · Pre-tokenize and count chunks</h4>
+  <ol>
+    <li>Use the <b><code>regex</code></b> package (not <code>re</code>: it doesn't know <code>\p{L}</code>), with the GPT-2 pattern <code>PAT</code> from handout p.6.</li>
+    <li>For each story, iterate <b>lazily</b> over the matches (<code>finditer</code>, not <code>findall</code>). Each match object holds the chunk text; take the <b>text</b> of it.</li>
+    <li>Turn the chunk text into the <b>key</b>: encode the <b>whole chunk</b> to UTF-8 bytes, then split into <b>single-byte <code>bytes</code> objects</b>, and make a <b>tuple</b>.</li>
+    <li>Add 1 to that key's count (a missing key counts as 0).</li>
+  </ol>
+  <div class="wordrow"><span class="freq" style="min-width:60px">text</span><span class="mono">" the"</span><span class="arrow">→</span><span class="mono">(b' ', b't', b'h', b'e')</span><span class="arrow">→</span><span class="mono">counts[key] += 1</span></div>
+  <p class="caption">Sanity check on TinyStories valid: top chunks are <code>.</code> (421,616), <code>,</code> (235,432), <code>␣the</code> (211,031), <code>␣and</code>, <code>␣a</code>.</p>
+
+  <h3 id="loop"><span class="num">4</span>Phase 2: the merge loop</h3>
+  <p>Repeat <code>vocab_size − 256 − #special</code> times. Worked example (handout p.7) with <code>low ×5, lower ×2, widest ×3, newest ×6</code>:</p>
+
+  <h4 style="margin:18px 0 6px">4a · Count pairs</h4>
+  <ol>
+    <li>Make an empty pair-count dict.</li>
+    <li>For every <code>(chunk, count)</code>: for every <b>adjacent pair</b> inside the chunk (positions <code>i</code> and <code>i+1</code>), add the <b>chunk's count</b> (not 1) to that pair.</li>
+  </ol>
+  <div class="wordrow"><span class="freq" style="min-width:90px">(l,o,w,e,r) ×2</span><span class="chip">(l,o) +2</span><span class="chip">(o,w) +2</span><span class="chip">(w,e) +2</span><span class="chip">(e,r) +2</span></div>
+  <p class="caption">Result for the example: (l,o)=7 · (s,t)=9 · (e,s)=9 · (w,e)=8</p>
+
+  <h4 style="margin:18px 0 6px">4b · Choose the best pair</h4>
+  <ol>
+    <li>Find the <b>maximum count</b> (a single number).</li>
+    <li>Collect <b>all pairs with that count</b>.</li>
+    <li>Return the <b>greatest</b> of them (tuples of bytes compare left to right). This is the tie-break.</li>
+  </ol>
+  <p class="caption">Example: (e,s) and (s,t) tie at 9 → <b>(s,t)</b> wins because <code>s &gt; e</code>.</p>
+
+  <h4 style="margin:18px 0 6px">4c · Merge the pair in every chunk</h4>
+  <ol>
+    <li>Make a new empty table.</li>
+    <li>For each chunk, build a new token list by <b>walking left to right</b> with a position counter:
+      <ul>
+        <li>If there is a next item <b>and</b> (this item, next item) equals the pair → add the two glued together (<code>b's' + b't'</code> = <code>b'st'</code>) and <b>move forward by 2</b>.</li>
+        <li>Otherwise add this item and move forward by 1.</li>
+      </ul>
+    </li>
+    <li>Turn the new list into a <b>tuple</b> and <b>add</b> the chunk's count into the new table (<b>add</b>, not overwrite: two different chunks can become the same key).</li>
+  </ol>
+  <div class="wordrow"><span class="freq" style="min-width:60px">before</span><span class="chip">w</span><span class="chip">i</span><span class="chip">d</span><span class="chip">e</span><span class="chip hit">s</span><span class="chip hit">t</span><span class="arrow">→</span><span class="chip">w</span><span class="chip">i</span><span class="chip">d</span><span class="chip">e</span><span class="chip new">st</span><span class="caption">after (count ×3 unchanged)</span></div>
+
+  <h4 style="margin:18px 0 6px">4d · Record</h4>
+  <ol>
+    <li><b>vocab:</b> new ID = <code>len(vocab)</code> (the next free one), value = the two bytes glued together.</li>
+    <li><b>merges:</b> append the pair <code>(bytes, bytes)</code> at the end.</li>
+    <li>Carry the <b>merged table</b> into the next round. <b>Don't rebuild it from the file.</b></li>
+  </ol>
+  <p>After the loop: return <code>(vocab, merges)</code>. Then <code>len(vocab) == vocab_size</code>.</p>
+
+  <h3 id="traps"><span class="num">5</span>Traps I hit (so I don't hit them again)</h3>
+  <div class="scroll">
+  <table>
+    <tr><th>Trap</th><th>Symptom</th><th>Fix</th></tr>
+    <tr><td><code>bytes(115)</code> instead of <code>bytes([115])</code></td><td>115 zero bytes</td><td>wrap in a list: <b>one-byte bytes from a number needs <code>[ ]</code></b></td></tr>
+    <tr><td>list as dict key</td><td><code>TypeError: unhashable type: 'list'</code></td><td>use a <b>tuple</b></td></tr>
+    <tr><td>special token wrapped in a list / <code>bytes([...])</code></td><td>vocab values aren't <code>bytes</code></td><td><code>.encode("utf-8")</code> already returns bytes</td></tr>
+    <tr><td>next ID = <code>len(vocab)+1</code></td><td>a gap in IDs (256 missing)</td><td>next free ID is <code>len(vocab)</code></td></tr>
+    <tr><td><code>re</code> with <code>\p{L}</code></td><td><code>bad escape \p</code></td><td>use the <code>regex</code> package</td></tr>
+    <tr><td>using the match object as text / key</td><td><code>'_regex.Match' object is not iterable</code></td><td>take the matched <b>text</b> first</td></tr>
+    <tr><td>encoding <b>per character</b></td><td>multi-byte chars (अ, 😭) stay as one piece</td><td>encode the <b>whole chunk</b>, then split into bytes</td></tr>
+    <tr><td><code>.get(key)</code> without default / looking up a different key than you store</td><td><code>None + int</code>; counts stuck at 1</td><td><code>.get(key, 0)</code>, and the <b>same key</b> on both sides</td></tr>
+    <tr><td>only checking "both items are in the chunk"; <code>.index</code> finds first match only</td><td>wrong merges (<code>sat</code> → <code>sa</code>, <code>stst</code> half-merged)</td><td>walk left to right, compare <b>neighbours</b>, jump by 2</td></tr>
+    <tr><td><code>range(len-1)</code> plus a never-reset <code>skip_next</code></td><td>last item dropped; items after a merge dropped</td><td>position-counter loop; check <code>i &lt; len−1</code></td></tr>
+    <tr><td>rebuilding the chunk table from the file every round</td><td>same pair chosen forever</td><td>build once, merge the <b>previous round's</b> table</td></tr>
+    <tr><td>number of merges off by one (255 or 244)</td><td>vocab too big</td><td><code>vocab_size − 256 − #special</code></td></tr>
+    <tr><td>tuple <code>+=</code> a bytes object</td><td><code>can only concatenate tuple</code></td><td>add a <b>one-item tuple</b>, or build a list and convert at the end</td></tr>
+  </table>
+  </div>
+
+  <h3 id="checks"><span class="num">6</span>Checks, tests, and what's next</h3>
+  <p><b>Unit checks for each piece</b> (handout example <code>low ×5, lower ×2, widest ×3, newest ×6</code>):</p>
+  <ul>
+    <li><b>count pairs:</b> (l,o)=7, (s,t)=9, (e,s)=9, (w,e)=8</li>
+    <li><b>best pair:</b> (s,t)</li>
+    <li><b>merge (s,t):</b> widest → (w,i,d,e,st), newest → (n,e,w,e,st); also <code>stst</code> → (st,st), <code>aaa</code> with (a,a) → (aa,a), <code>sat</code> unchanged, <code>sta</code> → (st,a)</li>
+    <li><b>first 12 merges</b> of the example: <code>s t · e st · o w · l ow · w est · n e · ne west · w i · wi d · wid est · low e · lowe r</code></li>
+  </ul>
+  <p><b>Connecting to tests:</b> in <code>tests/adapters.py</code>, <code>run_train_bpe</code> imports your function and returns its result. Then <code>uv run pytest tests/test_train_bpe.py</code> → <b>3 passed</b> (<code>test_train_bpe_speed</code>, <code>test_train_bpe</code>, <code>test_train_bpe_special_tokens</code>).</p>
+  <h4 style="margin:22px 0 6px">How to make it fast (the idea only; we did not code it)</h4>
+  <p style="margin-top:0">Measured on the 21 MB validation file: pre-tokenize + count ≈ <b>2.1 s</b>; each merge round ≈ <b>10 ms</b> (count_pairs 5 ms + merge_pair 5 ms) → about <b>100 s for 9,700 merges</b>. The 2.1 GB file is ~100× bigger, but it has only a few × more <b>unique</b> chunks (words repeat), so:</p>
+  <div class="scroll">
+  <table>
+    <tr><th>Phase</th><th>Grows with</th><th>On the 2.1 GB file</th><th>Fix</th></tr>
+    <tr><td>Pre-tokenize + count</td><td>file size (~100×)</td><td>≈ 200 s on one core</td><td><b>Parallelize</b> (below)</td></tr>
+    <tr><td>Merge loop</td><td>unique chunks × number of merges</td><td>≈ 100 s+</td><td><b>Update counts incrementally</b> (below)</td></tr>
+  </table>
+  </div>
+  <div class="callout good"><b>1 · Parallel pre-tokenization, in simple words.</b>
+    <p style="margin:6px 0">The training file is a long pile of <b>separate stories</b>. Counting the words in one story does not need any other story. So we can:</p>
+    <ol style="margin:4px 0">
+      <li><b>Cut</b> the file into pieces (for example 8).</li>
+      <li>Give each piece to a <b>different CPU core</b>. Each core makes its own <code>{chunk: count}</code> table.</li>
+      <li><b>Add</b> the tables together. (Adding is order-free, so the total is exactly the same as doing it on one core.)</li>
+    </ol>
+    <p style="margin:6px 0"><b>Where to cut?</b> Only <b>between stories</b>, at <code>&lt;|endoftext|&gt;</code>. If you cut in the middle of a word, you would make two wrong words. The helper <code>find_chunk_boundaries</code> picks a rough cut position and then slides forward to the next <code>&lt;|endoftext|&gt;</code>. It is also plain ASCII, so it can never cut a character like अ in half.</p>
+    <p style="margin:6px 0"><b>Result I measured:</b> same counts, <b>4.5× faster</b> on 8 workers (2.08 s → 0.46 s).</p>
+    <p class="caption" style="margin:6px 0 0">Gotchas: put the worker function at the top level of the file (Python must be able to send it to other processes). Copy <code>find_chunk_boundaries</code> into your own file, because the example file runs code when imported and crashes. Wrap script calls in <code>if __name__ == "__main__":</code>.</p>
+  </div>
+  <div class="callout good"><b>2 · Incremental pair counts, in simple words.</b>
+    <p style="margin:6px 0"><b>Today's slow way:</b> every round we throw away the pair scoreboard and count <b>everything again</b>, even though almost nothing changed.</p>
+    <p style="margin:6px 0"><b>The key fact:</b> when we merge <code>(s, t)</code>, only the words that contain <code>s t</code> change. All other words stay exactly the same, so their pair counts stay the same.</p>
+    <p style="margin:6px 0"><b>Better way:</b> keep the scoreboard between rounds. Each round, fix only the words that changed. Example, merging <code>(s,t)</code> in <code>widest</code> (3 times):</p>
+    <div class="wordrow"><span class="freq" style="min-width:60px">before</span><span class="chip">w</span><span class="chip">i</span><span class="chip">d</span><span class="chip">e</span><span class="chip hit">s</span><span class="chip hit">t</span><span class="caption">pairs: … (d,e) (e,s) (s,t)</span></div>
+    <div class="wordrow"><span class="freq" style="min-width:60px">after</span><span class="chip">w</span><span class="chip">i</span><span class="chip">d</span><span class="chip">e</span><span class="chip new">st</span><span class="caption">pairs: … (d,e) (e,st)</span></div>
+    <ul style="margin:6px 0">
+      <li><b>Subtract 3</b> from <code>(e,s)</code> and from <code>(s,t)</code>. These pairs no longer exist in this word.</li>
+      <li><b>Add 3</b> to the new pair <code>(e,st)</code>.</li>
+      <li><code>(d,e)</code> and all the pairs further left did not change, so we don't touch them.</li>
+    </ul>
+    <p style="margin:6px 0"><b>How do we find the changed words quickly?</b> Keep a second table, like a book index: <b>pair → the words that contain it</b>. Then <code>(s,t)</code> gives us its words directly, and we never scan all 13,111 words.</p>
+    <p class="caption" style="margin:6px 0 0">Optional extra: to pick the best pair without scanning the whole scoreboard, keep the scores in a heap. Measure first; a plain scan may be fast enough.</p>
+  </div>
+  <p class="caption"><b>Complexity:</b> naive training is O(merges × total unique-chunk tokens). Incremental is roughly O(total updates) + best-pair selection. Always <b>profile first</b> (time each phase, or <code>cProfile</code>) so you fix the real bottleneck.</p>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: BPE training</h2>
+  <p class="caption">Try to answer out loud first. The first question is the classic "implement BPE". 10 questions, built from this page.</p>
+<h4>The algorithm and its cost</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Describe BPE training from a text file to the final vocabulary and merge list. This is the classic "implement BPE" question.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Two phases. Phase 1 runs once:</p>
+    <ul>
+      <li>Build the vocabulary: 256 single bytes, then special tokens.</li>
+      <li>Read the text and split it on the special tokens.</li>
+      <li>Pre-tokenize with the regex and count each chunk. The key is a tuple of single bytes, the value is the count.</li>
+    </ul>
+    <p>Phase 2 repeats <code>vocab_size - 256 - #special</code> times:</p>
+    <ul>
+      <li>Count adjacent pairs inside chunks, adding the chunk's count (not 1).</li>
+      <li>Pick the highest count, break ties with the greater pair.</li>
+      <li>Merge that pair in every chunk, adding counts when two chunks become the same key.</li>
+      <li>Record the new vocabulary entry (next free ID) and append the pair to the merge list.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> the output is a vocab (ID to bytes) and an ordered merge list, and at the end the vocabulary size equals <code>vocab_size</code>.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> What is the cost of the naive merge loop, and where does the time go?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>Every round scans all unique chunks twice: once to count pairs and once to merge. So the cost is about (number of merges) x (total tokens in unique chunks).</li>
+      <li>Measured on a 21 MB file: pre-tokenize and count took about 2.1 s (once). Each merge round took about 10 ms (5 ms counting, 5 ms merging), so thousands of rounds add up to about 100 s. The merge loop dominates.</li>
+      <li>Most of that work is wasted: after one merge, only the chunks that contain the merged pair change.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> profile first, and test on a smaller "debug" subset that is large enough to show the same bottlenecks as the full data.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> How do you speed up the merge loop with incremental pair counts? What changes after one merge, and what index do you need?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>After merging (s, t), only chunks that contain s next to t change. Only pairs touching those positions change.</li>
+      <li>Keep the pair-count table between rounds. For each affected chunk: subtract the counts of its old pairs, merge it, and add the counts of its new pairs. New pairs are things like (e, st) in "widest".</li>
+      <li>To find affected chunks without scanning everything, keep an index from each pair to the set of chunks that contain it. Update this index too.</li>
+      <li>Each round then costs only the affected chunks. Total work is roughly the sum of all updates, not merges times corpus size.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> the pair (s, t) itself must be removed from the table after the merge, and the index must be kept in sync, or you get stale counts.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl vhard">Very hard</span> You use a heap to find the best pair quickly. The counts change every round. How do you handle that, and how do you keep the exact tie-break rule?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>A heap cannot easily update an entry in the middle. A common fix is to push a new entry each time a count changes, and leave the old one. This is called lazy deletion.</li>
+      <li>When you pop the top, check if its count still equals the current count in the table. If not, it is stale: throw it away and pop again.</li>
+      <li>For the tie-break, the heap order must be (count, pair), highest first, so equal counts are ordered by the greater pair. Most heaps are min-heaps, so you need to reverse the ordering. Bytes cannot be negated like numbers, so you need a small wrapper that reverses the comparison.</li>
+      <li>Without this, the heap may return a different tied pair than the simple "max" and your merges will differ from the reference.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> a plain scan for the max over the pair table each round is simpler and may be fast enough. Measure before adding a heap.</p>
+  </div></details>
+</div>
+
+<h4>Parallelism and subtle bugs</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> How do you parallelize pre-tokenization? Why must you cut the file at document boundaries, and how are the results combined?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>Split the file into pieces, count chunks in each piece in its own process, then <b>add the count tables together</b>. Addition does not depend on order, so the total equals the single-process result.</li>
+      <li>Cut only at <code>&lt;|endoftext|&gt;</code>: move each guessed cut forward to the next special token. Merges never cross it anyway, so no chunk is lost or split. It is also ASCII, so no multi-byte character is cut in half.</li>
+      <li>If you cut in the middle of a word, you would create two wrong chunks and the counts would differ.</li>
+      <li>Measured: identical counts and about 4.5x faster on 8 workers (2.08 s to 0.46 s).</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> the merge loop is not parallelized this way, because every round depends on the previous one. Also, the worker function must be at module level so it can be sent to other processes.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Name subtle bugs in a BPE trainer. Include what happens when you merge (a, a) in "aaa".</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>Overlapping pairs:</b> in "aaa" the pair (a, a) appears twice but the two copies overlap. Walk left to right and jump by 2 after a merge: the result is (aa, a). Likewise "stst" with (s, t) becomes (st, st).</li>
+      <li><b>Merging non-adjacent items:</b> checking only that both tokens are in the chunk, or using "find first match", gives wrong merges. Compare neighbours.</li>
+      <li><b>Counting with 1 instead of the chunk count.</b></li>
+      <li><b>Rebuilding the chunk table from the file every round:</b> the same pair wins forever. Merge the previous round's table.</li>
+      <li><b>Crossing a chunk boundary, or counting special tokens.</b></li>
+      <li><b>Overwriting instead of adding</b> when two chunks become the same key.</li>
+      <li><b>Off-by-one merge count</b> (forgetting the special tokens).</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> in an incremental version, overlapping pairs also make the count updates tricky, because the count of (a, a) in "aaa" is 2 in the table but only one merge is possible.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Why must BPE training be deterministic, and what can break it?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>Merge order decides the token IDs. If two runs give different merges, tokenizers differ and saved tokenized data or trained models no longer match.</li>
+      <li>The main risk is ties. Fix them with a total order: highest count, then the greater pair. Never rely on dictionary or set order to pick among ties.</li>
+      <li>Parallel counting is safe because adding counts is order-independent.</li>
+      <li>Splitting the file at different places is safe only at document boundaries, so the counts stay identical.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> a good check is to run the optimized trainer and the simple trainer on the same data and compare the merge lists exactly.</p>
+  </div></details>
+</div>
+
+<h4>Testing and data</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> How would you test a BPE trainer?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>Small known example:</b> the handout corpus (low x5, lower x2, widest x3, newest x6). Check pair counts: (l,o)=7, (s,t)=9, (e,s)=9, (w,e)=8. Check the best pair is (s,t). Check the first 12 merges: s t, e st, o w, l ow, w est, n e, ne west, w i, wi d, wid est, low e, lowe r.</li>
+      <li><b>Merge function edge cases:</b> "stst" gives (st, st), "aaa" with (a,a) gives (aa, a), "sat" is unchanged, "sta" gives (st, a).</li>
+      <li><b>Special tokens:</b> no merge crosses them, and they are not counted.</li>
+      <li><b>Output shape:</b> vocabulary size equals <code>vocab_size</code>, IDs have no gaps, values are bytes, merges are in creation order.</li>
+      <li><b>Speed test</b> on a larger file, to catch a slow merge loop.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> compare a fast version against the simple version on many small random texts, since both must give the same merges.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> You train two tokenizers with the same vocabulary size, one on simple children's stories and one on broad web text. How will the learned vocabularies differ, and why does it matter?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>Merges follow frequency. The vocabulary is a budget, and it is spent on what the training data repeats most.</li>
+      <li>Simple stories have a small set of common words, so many merges become whole common words.</li>
+      <li>Broad web text has many topics, names, code, and other languages. The same budget is spread over more patterns, so fewer words get a single token and more words are split into pieces.</li>
+      <li>On text unlike the training data, a tokenizer needs more tokens per text. That means longer sequences, higher cost, and often worse model quality.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> train the tokenizer on data close to what the model will see, and do not change the tokenizer after the model is trained.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl vhard">Very hard</span> Your trainer takes about 100 s on a 21 MB file. A colleague wants to run it on a file 100 times bigger. Predict which phase grows and how, and give a plan.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>Pre-tokenize and count</b> grows with file size, so about 100x. From 2.1 s that is roughly 200 s on one core.</li>
+      <li><b>Merge loop</b> grows with (unique chunks) x (merges). Words repeat, so the number of unique chunks grows only a few times, not 100 times. So this phase grows much less than the file does.</li>
+      <li>Plan: first profile each phase to confirm. Parallelize the pre-tokenization by cutting at special tokens and adding the count tables. Then use incremental pair counts so each round touches only affected chunks.</li>
+      <li>The number of merges is set by <code>vocab_size</code>, so it does not grow with the file.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> the merge loop cannot be split across processes because each round depends on the last. Also, memory: read the matches lazily and keep only the count table, not all the chunks.</p>
+  </div></details>
+</div>
+
+</section>
+
+
+<nav class="pager">
+  <a href="bpe.html"><small>← Previous</small>BPE algorithm</a>
+  <a class="next" href="encode-decode.html"><small>Next →</small>Encode / decode</a>
+</nav>
+
+</div>
+</body>
+</html>

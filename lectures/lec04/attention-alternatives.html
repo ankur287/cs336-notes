@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attention alternatives (interview level)</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  pre .c { color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec04">🔀 Lecture 4: Attention alternatives and MoE</a><span class="sep">›</span>
+  <span>Attention alternatives</span>
+</nav>
+
+<section class="topic" id="lec04-alt">
+  <span class="tag">Lecture 4 · Part A · interview level</span>
+  <h2>Attention alternatives: the short version</h2>
+  <div class="date">Written Dec 2026 · kept short on purpose: concepts only (deep details matter mainly for architecture research roles)</div>
+
+  <div class="tldr">
+    <b>Summary: the five points to know</b>
+    <ul>
+      <li><b>Problem:</b> attention costs <b>n²</b> (every token vs every token) and its <b>KV cache grows</b> with the conversation.</li>
+      <li><b>Linear attention:</b> drop softmax, regroup to <code>Q · (Kᵀ · V)</code>. Runs like an <b>RNN with a fixed-size state</b>: linear cost, constant memory.</li>
+      <li><b>Trade-off:</b> the fixed state blurs over long contexts → <b>worse at exact recall</b> than softmax attention.</li>
+      <li><b>Mamba-2 / Gated DeltaNet:</b> improved versions that can <b>forget</b> or <b>overwrite</b> old information.</li>
+      <li><b>In practice, hybrids:</b> mostly cheap layers + a few full-attention layers. <b>Sparse attention</b> is the other route: keep softmax, but a cheap picker chooses which tokens to attend to.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>Linear attention / Mamba-2 / Gated DeltaNet</b></td><td>linear-cost attention</td><td>✅ n instead of n²</td><td>✅</td><td>✅ constant per token</td><td>✅ fixed-size state</td></tr><tr><td><b>Hybrids (e.g. 3:1 or 7:1)</b></td><td>keep recall, most layers cheap</td><td>✅ most layers</td><td>✅ most layers</td><td>✅ most layers</td><td>✅ most layers</td></tr><tr><td><b>Sparse attention (DSA)</b></td><td>attend only to chosen tokens</td><td>✅ long context</td><td>➖</td><td>✅ long context</td><td>➖ still caches all keys</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+
+  <h3><span class="num">1</span>Why look for alternatives</h3>
+  <ul>
+    <li><b>Training:</b> 1,000 tokens → 1M comparisons; 100,000 → 10 billion. Double the context → 4× the work.</li>
+    <li><b>Generation:</b> the KV cache keeps every past token's k and v, so memory grows and each new token reads all of it.</li>
+    <li>Lecture 3's toolkit (sliding windows, GQA, FlashAttention) helps, but leaves the attention math unchanged. Lecture 4 asks: <b>can we change the math so cost is linear and memory fixed?</b></li>
+  </ul>
+
+  <h3><span class="num">2</span>Linear attention</h3>
+<pre>normal:  (Q · Kᵀ) · V      <span class="c">← builds an n × n score table: cost ~ n² · d</span>
+linear:  Q · (Kᵀ · V)      <span class="c">← middle is only d × d:       cost ~ n · d²</span></pre>
+  <ul>
+    <li>Only possible <b>without softmax</b> (softmax needs all of a token's scores together, so it blocks the regrouping).</li>
+    <li><b>RNN form:</b> keep a running state <code>S = Σ k·vᵀ</code>. Each new token: <code>S ← S + k·vᵀ</code>, output <code>q · S</code>.</li>
+    <li><b>Why S stays small:</b> each <code>k·vᵀ</code> is a d × d grid (e.g. 128 × 128). Adding another token adds numbers <b>into the same slots</b>; it never adds new slots. Like a running total.</li>
+  </ul>
+  <div class="scroll">
+  <table>
+    <tr><th></th><th>Normal attention</th><th>Linear attention</th></tr>
+    <tr><td>What it keeps</td><td>KV cache: every past k, v</td><td>one d × d state S</td></tr>
+    <tr><td>Memory</td><td>grows with the text</td><td>fixed</td></tr>
+    <tr><td>Work per new token</td><td>grows (read all past k, v)</td><td>constant</td></tr>
+    <tr><td>Exact recall far back</td><td><b>sharp</b> (softmax can focus on one token)</td><td><b>blurry</b> (everything piled into one state)</td></tr>
+  </table>
+  </div>
+  <div class="callout good"><b>Analogy:</b> normal attention keeps every page and rereads them all; linear attention keeps one fixed-size summary sheet and adds each new note to it, which gets crowded.</div>
+
+  <h3><span class="num">3</span>Better versions: Mamba-2 and Gated DeltaNet</h3>
+  <ul>
+    <li><b>Mamba-2:</b> lets the state <b>fade</b>: old notes are multiplied by a learned "forget" factor each step, which can depend on the input. Makes room for new information.</li>
+    <li><b>Gated DeltaNet:</b> forgets too, and can <b>erase and overwrite</b> what's stored for a specific key, instead of only piling things on.</li>
+    <li>Same benefits as linear attention (fixed state, linear cost), with better quality.</li>
+  </ul>
+
+  <h3><span class="num">4</span>What real models do: hybrids</h3>
+  <p>The same pattern as Lecture 3's sliding-window mix: <b>most layers cheap, a few layers full attention</b> for sharp recall.</p>
+  <div class="scroll">
+  <table>
+    <tr><th>Model</th><th>Cheap layers</th><th>Mix</th></tr>
+    <tr><td>MiniMax-01 / M1</td><td>linear attention</td><td>7 : 1 full</td></tr>
+    <tr><td>Qwen 3.5 / Qwen3-Next</td><td>Gated DeltaNet</td><td>~3 : 1 full</td></tr>
+    <tr><td>NVIDIA Nemotron 3</td><td>Mamba</td><td>~3 : 1 full</td></tr>
+    <tr><td>Jamba (AI21)</td><td>Mamba</td><td>mixed with attention</td></tr>
+  </table>
+  </div>
+
+  <h3><span class="num">5</span>The other route: sparse attention</h3>
+  <ul>
+    <li>Keep normal softmax attention, but each token attends only to the <b>few tokens that matter</b>.</li>
+    <li><b>DeepSeek Sparse Attention (DSA)</b>, used in DeepSeek V3.2 and GLM-5: a very <b>lightweight indexer</b> scores all past tokens cheaply and picks the top ones; full attention runs only on those.</li>
+    <li>Can be added <b>after</b> normal pretraining (adapt a dense model), unlike training a hybrid from scratch.</li>
+  </ul>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: Attention alternatives</h2>
+  <p class="caption">Concept level. 4 questions.</p>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What is linear attention, and why is it cheaper than normal attention?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Drop the softmax so attention is just <code>Q·Kᵀ·V</code>, then compute it as <code>Q·(Kᵀ·V)</code>. The middle is a d × d matrix instead of an n × n score table, so cost goes from ~n²·d to ~n·d², linear in context length. It can also run as an RNN: keep a state S, add k·vᵀ for each new token, output q·S, with fixed memory and constant work per token.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What do you lose with linear attention, and how do models compensate?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Softmax's sharp focus. Everything is summed into one fixed-size state, so details blur over long contexts and exact recall (finding one specific earlier fact) suffers. Models compensate with improved variants that forget or overwrite (Mamba-2, Gated DeltaNet) and, above all, with hybrids that keep a few full-attention layers (e.g. 3:1 or 7:1).</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Compare the memory used during generation by full attention and by a linear-attention / state-space layer.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Full attention keeps a KV cache of 2 × head_dim numbers per token per head per layer, growing with the context (e.g. 256 numbers per token at head_dim 128; 25.6M at 100K tokens). A linear-attention layer keeps a fixed d × d state per head (16K numbers at d = 128) regardless of length. At long context that's orders of magnitude less, and the per-token work stays constant.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What is sparse attention (e.g. DeepSeek Sparse Attention), and how does it differ from linear attention?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Sparse attention keeps normal softmax attention but restricts each token to a small set of past tokens, chosen by a cheap indexer that scores all of them. Linear attention changes the math (no softmax, fixed state). Sparse attention keeps exact attention on what it selects, and can be adapted onto a model after dense pretraining.</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <span><small>← Previous</small>Start of Lecture 4</span>
+  <a class="next" href="moe-basics.html"><small>Next →</small>MoE: what and why</a>
+</nav>
+
+</div>
+</body>
+</html>

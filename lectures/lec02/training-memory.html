@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Training memory: summary</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  pre .c { color: var(--muted); }
+  .fmt { display: grid; grid-template-columns: 70px 1fr; gap: 6px 12px; align-items: center; margin: 14px 0 6px; }
+  .fmt .lbl b { display: block; }
+  .fmt .lbl small { color: var(--muted); font-size: 12px; }
+  .fbar { display: flex; height: 30px; border-radius: 6px; overflow: hidden; font-size: 12px; font-weight: 700; }
+  .fbar span { display: grid; place-items: center; white-space: nowrap; overflow: hidden; }
+  .fbar .s { background: var(--line); }
+  .fbar .e { background: var(--green-soft); color: var(--green); }
+  .fbar .m { background: var(--violet-soft); color: var(--violet); }
+  .fnote { font-size: 13px; color: var(--muted); margin: -2px 0 6px; }
+  .mem { display: flex; height: 58px; border-radius: 8px; overflow: hidden; margin: 10px 0 4px; font-size: 13px; }
+  .mem div { display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; padding: 0 4px; border-right: 2px solid var(--card); }
+  .mem b { font-size: 14px; }
+  .mem .bf { background: var(--violet-soft); color: var(--violet); }
+  .mem .fp { background: var(--green-soft); color: var(--green); }
+  .act { height: 58px; border: 2px dashed var(--red); background: var(--red-soft); color: var(--red); border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center; font-size: 13px; width: 65%; }
+  .act b { font-size: 14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec02">🧮 Lecture 2: Resource accounting</a><span class="sep">›</span>
+  <span>Training memory</span>
+</nav>
+
+<section class="topic" id="lec02-memory">
+  <span class="tag">Lecture 2 · Resource accounting · 5</span>
+  <h2>Training memory: everything in one place</h2>
+  <div class="date">Written Dec 2026 · summary of formats, mixed precision, per-parameter cost and activations</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li><b>Memory = number of values × bytes per value.</b> The format sets the bytes.</li>
+      <li><b>bf16</b> (2 bytes) keeps fp32's range and drops precision → default for heavy compute. <b>fp32</b> (4 bytes) for anything that accumulates.</li>
+      <li>Per parameter: <b>weight + gradient + Adam's 2 states</b> ≈ <b>12 bytes</b> (16 with an fp32 master copy). Adam's state is the biggest piece.</li>
+      <li><b>Activations</b> come on top: saved in forward because backward needs each layer's input. They grow with <b>batch × sequence × layers</b>, not with parameter count.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>Memory per parameter + activations</b></td><td>estimate what fits</td><td>—</td><td>📏 ~12–16 B/param + activations</td><td>—</td><td>—</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#formats">1 · Formats</a>
+    <a href="#mixed">2 · Mixed precision</a>
+    <a href="#perparam">3 · Per parameter</a>
+    <a href="#acts">4 · Activations</a>
+    <a href="#total">5 · Full picture</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="formats"><span class="num">1</span>Number formats: fp32 vs fp16 vs bf16</h3>
+  <p>A float is <code>1.xxxx × 2<sup>e</sup></code>. <b>Exponent bits = range</b> (how tiny or huge). <b>Mantissa bits = precision</b> (how fine the steps).</p>
+  <div class="fmt">
+    <div class="lbl"><b>fp32</b><small>4 bytes</small></div>
+    <div class="fbar" style="width:100%"><span class="s" style="flex:1"></span><span class="e" style="flex:8">8 exponent</span><span class="m" style="flex:23">23 mantissa</span></div>
+    <div class="lbl"><b>fp16</b><small>2 bytes</small></div>
+    <div><div class="fbar" style="width:50%"><span class="s" style="flex:1"></span><span class="e" style="flex:5">5 exp</span><span class="m" style="flex:10">10 mantissa</span></div></div>
+    <div></div><div class="fnote">Cuts <b>range</b> → small gradients become 0 → unstable.</div>
+    <div class="lbl"><b>bf16</b><small>2 bytes</small></div>
+    <div><div class="fbar" style="width:50%"><span class="s" style="flex:1"></span><span class="e" style="flex:8">8 exponent</span><span class="m" style="flex:7">7 mant.</span></div></div>
+    <div></div><div class="fnote">Cuts <b>precision</b>, keeps fp32's range → the default. Deep learning needs range and tolerates noise.</div>
+  </div>
+  <p class="caption">More detail: <a href="number-formats.html">page 2, number formats</a>.</p>
+
+  <h3 id="mixed"><span class="num">2</span>Mixed precision</h3>
+  <ul>
+    <li><b>Problem:</b> a tiny update added to a big weight gets rounded away in bf16 (<code>1.0 + 0.001 = 1.0</code>). Over many steps, the model stops learning.</li>
+    <li><b>Fix:</b> bf16 for the big, compute-heavy tensors (weights used in matmuls, gradients, activations). <b>fp32 for anything that accumulates</b> (master weights, optimizer state).</li>
+  </ul>
+  <div class="pipe">
+    <div class="stage now"><b>Master weights</b>fp32 + Adam state</div>
+    <div class="stage"><b>Copy to bf16</b>half the memory</div>
+    <div class="stage"><b>Forward + backward</b>fast bf16 math</div>
+    <div class="stage now"><b>Update</b>applied in fp32 ↻</div>
+  </div>
+
+  <h3 id="perparam"><span class="num">3</span>Memory per parameter</h3>
+  <p>Using the example from page 3 (<code>h1 = w1·x</code>, <code>h2 = w2·h1</code>), for every weight the GPU keeps:</p>
+  <div class="scroll">
+  <table>
+    <tr><th>What</th><th>Example</th><th>Why it's needed</th><th>Format</th><th>Bytes</th></tr>
+    <tr><td><b>Weight</b></td><td><code>w2 = 4</code></td><td>to run the forward pass</td><td>bf16</td><td>2</td></tr>
+    <tr><td><b>Gradient</b></td><td><code>dL/dw2 = 48</code></td><td>to update the weight</td><td>bf16</td><td>2</td></tr>
+    <tr><td><b>Adam m</b></td><td><code>m2</code></td><td>running average of the gradient: which direction lately (momentum)</td><td>fp32</td><td>4</td></tr>
+    <tr><td><b>Adam v</b></td><td><code>v2</code></td><td>running average of gradient²: each weight's own step size</td><td>fp32</td><td>4</td></tr>
+    <tr><td><i>fp32 master weight</i></td><td></td><td>often kept so updates aren't lost (mixed precision)</td><td>fp32</td><td><i>+4</i></td></tr>
+  </table>
+  </div>
+  <div class="mem">
+    <div class="bf" style="flex:2"><b>Weight</b>2 B</div>
+    <div class="bf" style="flex:2"><b>Grad</b>2 B</div>
+    <div class="fp" style="flex:4"><b>fp32 master</b>4 B</div>
+    <div class="fp" style="flex:8;border-right:0"><b>Adam m + v</b>8 B · biggest piece</div>
+  </div>
+  <p class="caption">≈ 12 bytes per parameter, 16 with the fp32 master copy. Plain SGD would need no optimizer state.</p>
+<pre>w2_new = w2 − lr × m2 / √v2     <span class="c">(Adam update: m = direction, v = step size)</span></pre>
+  <div class="callout warn"><b>Why Adam's state is in fp32:</b> m and v are running averages built up over thousands of steps. Accumulation needs precision (section 2).</div>
+
+  <h3 id="acts"><span class="num">4</span>Activations</h3>
+  <p>The backward pass needs each layer's <b>input</b>:</p>
+<pre>dL/dw2 = dL/dh2 · h1      <span class="c">← needs h1</span>
+dL/dw1 = dL/dh1 · x       <span class="c">← needs x</span></pre>
+  <p>So the forward pass must <b>save each layer's input</b> until backward uses it. Those saved values are the <b>activations</b>.</p>
+<pre>activations ≈ batch size × sequence length × hidden size × number of layers</pre>
+  <ul>
+    <li>They depend on <b>how much data goes through at once</b>, not on parameter count. Double the batch or the sequence length → activations double.</li>
+    <li>For long sequences or big batches they can be <b>bigger than everything else combined</b>.</li>
+    <li><b>Inference</b> has no backward pass, so nothing is saved: only the current layer's values are kept.</li>
+  </ul>
+
+  <h3 id="total"><span class="num">5</span>The full picture</h3>
+  <div class="mem" style="margin-bottom:8px">
+    <div class="bf" style="flex:2"><b>Weights</b></div>
+    <div class="bf" style="flex:2"><b>Grads</b></div>
+    <div class="fp" style="flex:4"><b>Master</b></div>
+    <div class="fp" style="flex:8;border-right:0"><b>Adam m + v</b></div>
+  </div>
+  <div class="act"><b>+ Activations</b>grows with batch × sequence × layers</div>
+<pre>memory = params × ~12–16 bytes      +   activations
+         <span class="c">(fixed by model size)          (set by batch and sequence length)</span></pre>
+  <div class="callout good"><b>Quick check:</b> full fine-tuning of a 7B model with Adam ≈ 7B × 16 bytes ≈ <b>112 GB before activations</b>. Doesn't fit on one 80 GB GPU.</div>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: Training memory</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 7 questions, at least one per section.</p>
+
+<h4>Formats and mixed precision</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> fp16 and bf16 are both 2 bytes. What's the difference, and which one is used for training?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>They split the bits differently. fp16 has 5 exponent bits, so less range: small gradients underflow to 0. bf16 has 8 exponent bits like fp32, so the same range, but fewer mantissa bits, so coarser precision. bf16 is the default, because training needs range and tolerates a little noise.</p>
+    <p><b>Strong candidates also mention:</b> fp16 needed loss scaling to keep gradients in range. bf16 mostly removes that need.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> In mixed precision training, which tensors are bf16 and which are fp32? Why?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p><b>bf16:</b> the weights used in compute, gradients, activations. They're big and used in heavy math, so halving them saves memory and speeds things up.</p>
+    <p><b>fp32:</b> master weights and optimizer state. They accumulate tiny changes over many steps, and in bf16 those changes get rounded away (<code>1.0 + 0.001 = 1.0</code>).</p>
+    <p><b>Strong candidates also mention:</b> sensitive ops like softmax and large sums also stay in fp32. PyTorch autocast picks per op.</p>
+  </div></details>
+</div>
+
+<h4>Memory per parameter</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl easy">Easy</span> What are the things that take up GPU memory during training?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Weights, gradients, optimizer state, and activations. The first three scale with the number of parameters. Activations scale with batch size × sequence length × number of layers.</p>
+    <p><b>Strong candidates also mention:</b> temporary buffers and memory fragmentation, which is why real usage is above the estimate.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Training with Adam in mixed precision costs about 12 to 16 bytes per parameter. Break that down.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Weight in bf16 (2) + gradient in bf16 (2) + Adam's two running averages, m and v, in fp32 (4 + 4) = 12. With an fp32 master copy of the weights (4 more) = 16.</p>
+    <p><b>Strong candidates also mention:</b> the optimizer state is the biggest piece, so optimizers with less state, or sharding the state across GPUs, save the most memory.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What do Adam's two states store, and why are they kept in fp32?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p><b>m</b> is a running average of the gradient: which direction the weight has been pushed lately (momentum). <b>v</b> is a running average of the squared gradient: how large this weight's gradients usually are, which gives each weight its own step size. Update: <code>w − lr × m / √v</code>.</p>
+    <p>They're fp32 because they're running averages accumulated over thousands of steps, and small contributions would be rounded away in bf16.</p>
+    <p><b>Strong candidates also mention:</b> plain SGD keeps no state, and SGD with momentum keeps one (m).</p>
+  </div></details>
+</div>
+
+<h4>Activations</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Why does training need to store activations, and why doesn't inference?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>The gradient for a weight is <code>dL/dW = inputᵀ · dL/dout</code>. It needs the layer's input from the forward pass, so the forward pass saves every layer's input until backward uses it. Inference has no backward pass, so each layer's values can be thrown away once the next layer has used them.</p>
+    <p><b>Strong candidates also mention:</b> inference has its own growing memory, the KV cache, which stores past keys and values so they aren't recomputed for each new token.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> You double the sequence length. Which parts of training memory change, and which don't? And will a full fine-tune of a 7B model with Adam fit on one 80 GB GPU?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Weights, gradients and optimizer state don't change: they depend only on parameter count. <b>Activations double</b> (or more, if attention scores are stored, since those grow with sequence length squared).</p>
+    <p>7B × 16 bytes ≈ 112 GB before activations, so no. Options: shard optimizer state and gradients across GPUs, use LoRA so most weights need no gradient or optimizer state, or use a lighter optimizer.</p>
+    <p><b>Strong candidates also mention:</b> activation memory can be cut with smaller micro-batches (gradient accumulation) or by recomputing activations in backward (activation checkpointing).</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <a href="arithmetic-intensity.html"><small>← Previous</small>Arithmetic intensity: why the GPU waits</a>
+  <a class="next" href="memory-tricks.html"><small>Next →</small>Cutting activation memory</a>
+</nav>
+
+</div>
+</body>
+</html>

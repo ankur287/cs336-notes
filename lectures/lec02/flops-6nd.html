@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FLOPs, the 6 rule and MFU</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  pre .c { color: var(--muted); }
+  pre .up { color: var(--green); font-weight: 700; }
+  pre .pass { color: var(--violet); font-weight: 700; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec02">🧮 Lecture 2: Resource accounting</a><span class="sep">›</span>
+  <span>FLOPs and the 6 rule</span>
+</nav>
+
+<section class="topic" id="lec02-flops">
+  <span class="tag">Lecture 2 · Resource accounting · 3</span>
+  <h2>FLOPs, the 6 rule and MFU</h2>
+  <div class="date">Written Dec 2026 · concepts over exact numbers</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li><b>FLOPs</b> = amount of work. <b>FLOP/s</b> = speed of hardware.</li>
+      <li>Matmuls are the work. (m × n) · (n × p) costs <b>2 · m · n · p</b>. For a layer that is <b>2 × tokens × params</b>.</li>
+      <li>Backward does <b>2 matmuls per layer</b>: <code>dL/dW</code> to update the weights, and <code>dL/d(input)</code> to <b>pass to the previous layer so it can get its own dL/dW</b>.</li>
+      <li>Forward 2 + backward 4 = <b>6 × tokens × params</b> per training step.</li>
+      <li><b>MFU</b> = achieved FLOP/s ÷ peak FLOP/s. Around 50% is good.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>FLOPs, 6·N·D, MFU</b></td><td>estimate compute</td><td>📏 6 × params × tokens</td><td>—</td><td>📏 ~2 × params per token</td><td>—</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#flops">1 · FLOPs</a>
+    <a href="#forward">2 · Forward = 2</a>
+    <a href="#backward">3 · Backward = 4</a>
+    <a href="#six">4 · Total = 6</a>
+    <a href="#mfu">5 · MFU</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="flops"><span class="num">1</span>FLOPs vs FLOP/s</h3>
+  <ul>
+    <li><b>FLOP</b> = one add or one multiply.</li>
+    <li><b>FLOPs</b> = how many of them (work done). <b>FLOP/s</b> = how many per second (hardware speed). Same sound, different meaning.</li>
+    <li>Elementwise ops (ReLU, add) are tiny next to matmuls. <b>Counting FLOPs = counting matmuls.</b></li>
+  </ul>
+
+  <h3 id="forward"><span class="num">2</span>Forward pass: 2 × tokens × params</h3>
+  <p>A matmul (m × n) · (n × p) costs <b>2 · m · n · p</b>: one multiply and one add per term. For a layer:</p>
+<pre>input   (tokens × d_in)   →  m = tokens, n = d_in
+weights (d_in × d_out)    →  n = d_in,   p = d_out
+
+2 · m · n · p = 2 · tokens · (d_in · d_out) = <b>2 · tokens · params</b></pre>
+  <div class="callout good"><b>Simple way to see it:</b> each token uses every weight once, and each use is a multiply + an add = 2 FLOPs.</div>
+
+  <h3 id="backward"><span class="num">3</span>Backward pass: 4 × tokens × params</h3>
+  <p><b>Example with two weights</b> (no matrices yet):</p>
+<pre>h1 = w1 · x          x = 2, w1 = 3   →  h1 = 6
+h2 = w2 · h1         w2 = 4          →  h2 = 24
+L  = (h2 − 20)²                      →  L  = 16</pre>
+  <p><b>Backward, all chain rule:</b></p>
+<pre>dL/dh2 = 2(h2 − 20)                         = 8
+
+<span class="c">Layer 2  (h2 = w2 · h1)</span>
+  dL/dw2 = dL/dh2 · dh2/dw2 = dL/dh2 · h1   = 8 · 6  = 48   <span class="up">← to update w2</span>
+  dL/dh1 = dL/dh2 · dh2/dh1 = dL/dh2 · w2   = 8 · 4  = 32   <span class="pass">← passed to layer 1 so it can get dL/dw1</span>
+
+<span class="c">Layer 1  (h1 = w1 · x)</span>
+  dL/dw1 = dL/dh1 · dh1/dw1 = dL/dh1 · x    = 32 · 2 = 64   <span class="up">← to update w1</span>
+  dL/dx  = dL/dh1 · w1      <span class="c">(skipped: x is data, no layer before it)</span></pre>
+
+  <p><b>The pattern for any layer</b> <code>out = w · in</code>. It receives <code>dL/dout</code> from the layer above and does 2 multiplies:</p>
+  <div class="pipe">
+    <div class="stage now"><b>1 · dL/dw = dL/dout · in</b>to update this layer's weights</div>
+    <div class="stage"><b>2 · dL/din = dL/dout · w</b>passed to the previous layer, so it can get its own dL/dw (it becomes that layer's dL/dout)</div>
+  </div>
+  <ul>
+    <li>The local derivatives (<code>dout/dw = in</code>, <code>dout/din = w</code>) are free: those values already exist from the forward pass. The work is the 2 multiplies by <code>dL/dout</code>.</li>
+    <li>Forward did <b>1</b> multiply per layer. Backward does <b>2</b>. So <b>backward = 2 × forward</b>.</li>
+  </ul>
+  <p><b>With matrices</b>, each multiply is a matmul of the same size as the forward one:</p>
+<pre>dL/dW   = inᵀ · dL/dout     →  2 · tokens · params   <span class="up">← update</span>
+dL/din  = dL/dout · Wᵀ      →  2 · tokens · params   <span class="pass">← pass to previous layer</span></pre>
+
+  <h3 id="six"><span class="num">4</span>Total: 6 × tokens × params</h3>
+  <div class="pipe">
+    <div class="stage"><b>Forward</b>out = in · W<br>2 × tokens × params</div>
+    <div class="stage"><b>Backward: dL/dW</b>update weights<br>2 × tokens × params</div>
+    <div class="stage"><b>Backward: dL/din</b>pass to previous layer<br>2 × tokens × params</div>
+    <div class="stage now"><b>One training step</b>≈ 6 × tokens × params</div>
+  </div>
+  <div class="callout warn"><b>When 6 breaks:</b> derived for linear layers. It holds well for Transformers, except attention over long contexts adds an extra term that grows with sequence length.</div>
+
+  <h3 id="mfu"><span class="num">5</span>MFU: how much of the GPU you use</h3>
+<pre>MFU = achieved FLOP/s / peak FLOP/s</pre>
+  <ul>
+    <li><b>Around 50% is good.</b> This is the "utilization" factor in the time estimate on page 1.</li>
+    <li>Why not 100%: the GPU often <b>waits for data from memory</b> (next page: arithmetic intensity), plus communication between GPUs and other overhead.</li>
+    <li>Peak FLOP/s depends on the <b>number format</b>. bf16 is many times faster than fp32, so compare against the peak for your format.</li>
+  </ul>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: FLOPs and the 6 rule</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 5 questions.</p>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl easy">Easy</span> How many FLOPs does it take to multiply an (m × n) matrix by an (n × p) matrix? Why that number?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p><b>2 · m · n · p.</b> The output has m × p entries. Each is a dot product of length n: n multiplies and about n adds, so about 2n FLOPs per entry.</p>
+    <p><b>Strong candidates also mention:</b> for a layer this is 2 × tokens × params, because the weight matrix has n × p entries and m is the number of tokens.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Why is the backward pass about twice as expensive as the forward pass?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Each layer computes two gradients in the backward pass, and each is a matmul of the same size as the forward one:</p>
+    <ul>
+      <li><code>dL/dW</code>, to update the layer's own weights.</li>
+      <li><code>dL/d(input)</code>, passed to the previous layer so it can compute its own <code>dL/dW</code>.</li>
+    </ul>
+    <p>Forward is one matmul per layer, backward is two. So backward ≈ 2× forward.</p>
+    <p><b>Strong candidates also mention:</b> the first layer can skip <code>dL/d(input)</code>, since its input is data. That saving is small in a deep network.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Estimate the total training compute for a model with N parameters trained on D tokens. Where does each part of the formula come from?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p><b>≈ 6 · N · D.</b> Forward is 2 · N · D (each token uses each weight once, as a multiply + add). Backward is 4 · N · D (two gradient matmuls per layer).</p>
+    <p><b>Strong candidates also mention:</b> divide by (peak FLOP/s × MFU × number of GPUs) to get time. The formula ignores the attention term, which matters for long contexts.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> When does 6 · N · D underestimate the real compute of a Transformer?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>With long contexts. Attention compares every token with every other token, which adds work that grows with sequence length and isn't tied to the parameter count. At short contexts it's small next to the weight matmuls. At long contexts it can be a large share.</p>
+    <p><b>Strong candidates also mention:</b> activation recomputation (if used) adds another forward pass of work that 6 · N · D doesn't count. That's the difference between model FLOPs and hardware FLOPs.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> What is MFU, what's a good value, and why is it rarely close to 100%?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>MFU = achieved FLOP/s ÷ the hardware's peak FLOP/s, where achieved is the model's useful FLOPs (6 · N · D) divided by the time taken. Around 50% is good for large training runs.</p>
+    <p>It's lower than 100% because the GPU waits for data from memory (many ops are memory-bound), GPUs wait on communication with each other, and there's overhead from small kernels, data loading and so on.</p>
+    <p><b>Strong candidates also mention:</b> MFU counts only useful model FLOPs. Recomputed activations don't count, so a run can look busy (high hardware utilization) while MFU stays lower.</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <a href="number-formats.html"><small>← Previous</small>Number formats and mixed precision</a>
+  <a class="next" href="arithmetic-intensity.html"><small>Next →</small>Arithmetic intensity: why the GPU waits</a>
+</nav>
+
+</div>
+</body>
+</html>

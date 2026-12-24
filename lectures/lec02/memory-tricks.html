@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cutting activation memory</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  pre .c { color: var(--muted); }
+  .chip.off { background: transparent; color: var(--muted); border: 1px dashed var(--muted); }
+  .wordrow .freq { min-width: 120px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec02">🧮 Lecture 2: Resource accounting</a><span class="sep">›</span>
+  <span>Cutting activation memory</span>
+</nav>
+
+<section class="topic" id="lec02-memory-tricks">
+  <span class="tag">Lecture 2 · Resource accounting · 6</span>
+  <h2>Cutting activation memory: gradient accumulation and checkpointing</h2>
+  <div class="date">Written Dec 2026 · concepts over exact numbers</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li>Activations grow with batch × sequence × layers (page 5). Two tricks cut them.</li>
+      <li><b>Gradient accumulation</b> shrinks the <b>batch</b> processed at once: run micro-batches, add up their gradients, update once. Same result, <b>costs time</b>, same FLOPs.</li>
+      <li><b>Activation checkpointing</b> shrinks <b>what each layer keeps</b>: save only some activations, recompute the rest in backward. <b>Costs ~1 extra forward pass</b> (6 → 8 × tokens × params).</li>
+      <li>Checkpoint every <b>√L</b> layers is the usual choice. The two tricks are often used together.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>Gradient accumulation</b></td><td>fit a big batch</td><td>➖ same FLOPs (slower wall-clock)</td><td>✅ activations ÷ micro-batches</td><td>—</td><td>—</td></tr><tr><td><b>Activation checkpointing</b></td><td>fit long / deep models</td><td>❌ ~+33% (6 → 8 × N × D)</td><td>✅ activations grow with √L</td><td>—</td><td>—</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#accum">1 · Gradient accumulation</a>
+    <a href="#ckpt">2 · Activation checkpointing</a>
+    <a href="#compare">3 · Side by side</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="accum"><span class="num">1</span>Gradient accumulation</h3>
+  <p><b>Problem:</b> you want a batch of <b>64</b> for stable training, but only <b>16</b> examples' worth of activations fit in memory.</p>
+  <p><b>Trick:</b> split into <b>4 micro-batches of 16</b> and process them one after another. Add up their gradients and update once.</p>
+  <div class="pipe">
+    <div class="stage"><b>Micro-batch 1</b>forward → backward → add grads</div>
+    <div class="stage"><b>Micro-batch 2</b>forward → backward → add grads</div>
+    <div class="stage"><b>… 3, 4</b>same</div>
+    <div class="stage now"><b>Update once</b>then clear grads</div>
+  </div>
+<pre>for micro in micro_batches:          <span class="c"># 4 micro-batches of 16</span>
+    loss = model(micro) / 4          <span class="c"># forward; divide so the total = average over 64</span>
+    loss.backward()                  <span class="c"># backward; .grad ADDS to what's already there</span>
+optimizer.step()                     <span class="c"># one update</span>
+optimizer.zero_grad()                <span class="c"># clear for the next batch</span></pre>
+  <ul>
+    <li><b><code>.backward()</code> adds</b> to <code>w.grad</code>, it doesn't overwrite. Normally you clear it every step. Here you skip clearing on purpose, so the 4 gradients pile up.</li>
+    <li><b>Why divide by 4:</b> each micro-batch loss is an average over 16. Adding 4 averages gives 4× the true average.</li>
+  </ul>
+<pre>micro-batch gradients:   2    4    6    8
+true batch-of-64 grad:   (2 + 4 + 6 + 8) / 4 = 5
+
+without /4:  2 + 4 + 6 + 8         = 20   <span class="c">✗ 4× too big</span>
+with /4:     0.5 + 1 + 1.5 + 2     = 5    <span class="c">✓</span></pre>
+  <div class="scroll">
+  <table>
+    <tr><th></th><th>Effect</th></tr>
+    <tr><td><b>Activations</b></td><td>only 16 examples at a time → <b>4× less</b></td></tr>
+    <tr><td><b>Weights, grads, Adam state</b></td><td>unchanged (one gradient buffer collects 4 contributions)</td></tr>
+    <tr><td><b>FLOPs</b></td><td>same total</td></tr>
+    <tr><td><b>Cost</b></td><td>micro-batches run one after another, so each update takes <b>longer</b></td></tr>
+  </table>
+  </div>
+
+  <h3 id="ckpt"><span class="num">2</span>Activation checkpointing</h3>
+  <p><b>Problem:</b> every layer saves its input in forward, because backward needs it for <code>dL/dw</code>. Many layers = many saved activations.</p>
+  <p><b>Trick:</b> save only a few (the <b>checkpoints</b>). When backward needs a missing one, <b>rerun forward from the nearest checkpoint</b> to get it back.</p>
+  <div class="wordrow"><span class="freq">normal</span><span class="chip new">x</span><span class="chip new">h1</span><span class="chip new">h2</span><span class="chip new">h3</span><span class="chip new">h4</span><span class="chip new">h5</span><span class="chip new">h6</span><span class="chip new">h7</span><span class="chip new">h8</span><span class="chip new">h9</span><span class="caption">save all 9</span></div>
+  <div class="wordrow"><span class="freq">checkpointing</span><span class="chip new">x</span><span class="chip off">h1</span><span class="chip off">h2</span><span class="chip new">h3</span><span class="chip off">h4</span><span class="chip off">h5</span><span class="chip new">h6</span><span class="chip off">h7</span><span class="chip off">h8</span><span class="chip new">h9</span><span class="caption">save every 3rd</span></div>
+  <p class="caption">Green = saved. Dashed = not saved, recomputed when needed.</p>
+  <p><b>Backward goes chunk by chunk, from the end:</b></p>
+<pre>Chunk 7–9:  need h7, h8 → rerun forward from h6 → backward layers 9, 8, 7 → drop h7, h8
+Chunk 4–6:  need h4, h5 → rerun forward from h3 → backward layers 6, 5, 4 → drop them
+Chunk 1–3:  need h1, h2 → rerun forward from x  → backward layers 3, 2, 1</pre>
+  <ul>
+    <li>At any moment: 3 checkpoints + 1 chunk ≈ <b>6 instead of 9</b>. With 100 layers, checkpoint every 10 → <b>~20 instead of 100</b>.</li>
+    <li><b>Cost:</b> every layer's forward runs twice, so one extra forward pass.</li>
+  </ul>
+<pre>normal:         forward 2 + backward 4            = 6 × tokens × params
+checkpointing:  forward 2 + backward 4 + redo 2   = 8 × tokens × params   <span class="c">(~33% more compute)</span></pre>
+  <div class="scroll">
+  <table>
+    <tr><th>How often to save</th><th>Memory</th><th>Recompute</th></tr>
+    <tr><td>Every layer</td><td>most (grows with L)</td><td>none</td></tr>
+    <tr><td>Almost nothing</td><td>least</td><td>huge: recompute from the start again and again</td></tr>
+    <tr><td><b>Every √L layers</b></td><td><b>grows with √L</b></td><td><b>~1 extra forward pass</b> ← usual choice</td></tr>
+  </table>
+  </div>
+  <div class="callout warn"><b>MFU note:</b> recomputed FLOPs are not "useful" model FLOPs, so they don't count toward MFU (page 3), even though the GPU is busy doing them.</div>
+
+  <h3 id="compare"><span class="num">3</span>Side by side</h3>
+  <div class="scroll">
+  <table>
+    <tr><th></th><th>Gradient accumulation</th><th>Activation checkpointing</th></tr>
+    <tr><td><b>Shrinks</b></td><td>the batch processed at once</td><td>what each layer keeps</td></tr>
+    <tr><td><b>Result</b></td><td>same gradient as the full batch</td><td>same gradient</td></tr>
+    <tr><td><b>Costs</b></td><td>time (sequential micro-batches), same FLOPs</td><td>extra FLOPs (~1 more forward pass)</td></tr>
+    <tr><td><b>Use when</b></td><td>you want a bigger batch than fits</td><td>even one micro-batch's activations are too big (long sequences, deep models)</td></tr>
+  </table>
+  </div>
+  <p>They're often used together.</p>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: Cutting activation memory</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 6 questions, at least two per trick.</p>
+
+<h4>Gradient accumulation</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl easy">Easy</span> What is gradient accumulation, and what problem does it solve?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>You want a large batch, but its activations don't fit in memory. Split it into micro-batches, run forward and backward on each, add their gradients without updating, then update once at the end. You get the same gradient as the full batch with only one micro-batch of activations in memory.</p>
+    <p><b>Strong candidates also mention:</b> it costs time, not FLOPs, because the micro-batches run one after another.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> In a gradient accumulation loop, why do you divide each micro-batch's loss by the number of micro-batches? What happens if you forget?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Each micro-batch loss is already an average over its examples. The gradients are summed across micro-batches, so without dividing you get k times the true gradient (for k micro-batches). That's like silently multiplying the learning rate by k, which can make training unstable.</p>
+    <p><b>Strong candidates also mention:</b> with Adam the damage is smaller, because dividing by √v partly cancels the scale, but gradient clipping and logged loss values would still be wrong.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Is gradient accumulation always exactly the same as training with the full batch? When could the results differ?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>For most models, yes, because the gradient of an average is the average of the gradients. It can differ when something depends on the whole batch at once: <b>BatchNorm</b> computes statistics per micro-batch, not per full batch. Micro-batches with different numbers of tokens (for example padding in language models) also need care, or the average gets weighted wrong.</p>
+    <p><b>Strong candidates also mention:</b> Transformers use LayerNorm, which works per example, so they aren't affected by the BatchNorm issue. Small numerical differences from summation order can also appear.</p>
+  </div></details>
+</div>
+
+<h4>Activation checkpointing</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What is activation checkpointing, and what does it trade?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>During forward, save only some layers' activations (checkpoints) and drop the rest. During backward, when a dropped activation is needed, rerun forward from the nearest checkpoint to get it back. It trades <b>compute for memory</b>: much less activation memory, for about one extra forward pass.</p>
+    <p><b>Strong candidates also mention:</b> also called gradient checkpointing or rematerialization.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> With L layers, how often should you checkpoint? What are the two extremes, and why is √L the usual choice?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>Save every layer:</b> memory grows with L, no recompute.</li>
+      <li><b>Save nothing:</b> almost no memory, but to get each layer's input you recompute from the start, so total compute grows with L².</li>
+      <li><b>Every √L layers:</b> you hold √L checkpoints plus one chunk of √L layers at a time, so memory grows with √L. Each layer is recomputed only once, so the cost is about one extra forward pass.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> in practice people often checkpoint each Transformer block, or only the cheap-to-recompute parts (selective checkpointing).</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> How does activation checkpointing change the training FLOPs and the MFU you report?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>FLOPs go from about 6 to about 8 × tokens × params, because the forward pass runs twice. MFU counts only the useful model FLOPs (the 6), so the recompute does <b>not</b> raise MFU. The GPU is busier, but MFU stays the same or drops, since each step takes longer.</p>
+    <p><b>Strong candidates also mention:</b> the metric that does count recompute is sometimes called hardware FLOPs utilization (HFU). Comparing MFU across runs only makes sense if they all use the same definition.</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <a href="training-memory.html"><small>← Previous</small>Training memory: everything in one place</a>
+  <span class="next"><small>Next →</small>End of Lecture 2</span>
+</nav>
+
+</div>
+</body>
+</html>

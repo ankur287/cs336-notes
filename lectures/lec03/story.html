@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The whole story: one token through a modern LLM</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  pre .c { color: var(--muted); }
+  .fig { width: 100%; max-width: 680px; display: block; margin: 14px auto 6px; }
+  .fig text { font-family: inherit; fill: var(--ink); }
+  .fig .mut { fill: var(--muted); }
+  .chap { font-size: 12px; font-weight: 700; color: var(--violet); text-transform: uppercase; letter-spacing: .06em; margin: 34px 0 -22px; }
+  .thread { border-left: 4px solid var(--accent); background: var(--accent-soft); border-radius: 0 10px 10px 0; padding: 12px 16px; margin: 14px 0; }
+  .thread h4 { margin: 0 0 6px; }
+  .thread ul { margin: 6px 0 0; padding-left: 20px; }
+  .see { font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec03">🏗️ Lecture 3: Architecture</a><span class="sep">›</span>
+  <span>The whole story</span>
+</nav>
+
+<section class="topic" id="lec03-story">
+  <span class="tag">Lecture 3 · Architecture · ★ Putting it all together</span>
+  <h2>The whole story: one token through a modern LLM</h2>
+  <div class="date">Written Dec 2026 · ties Lecture 3 (and the Lecture 2 pieces it relies on) into one picture</div>
+
+  <div class="tldr">
+    <b>The story in five lines</b>
+    <ul>
+      <li>Almost every modern LLM uses the same recipe: <b>pre-norm + RMSNorm + RoPE + SwiGLU + no biases</b>, plus <b>GQA</b>, often <b>QK-norm</b>, and a <b>local/full attention mix</b>.</li>
+      <li>Every piece exists to fix one of three problems: <b>training blows up</b> (stability), <b>it's too slow or too big</b> (efficiency), or <b>it could be smarter</b> (quality).</li>
+      <li>A token goes: text → token id → vector → <b>L blocks</b> (norm → attention → add; norm → FFN → add) → final norm → vocab scores → loss.</li>
+      <li>Many pieces share one job: <b>keep numbers in a safe range</b> (norms, QK-norm, z-loss, weight decay, bf16's range).</li>
+      <li>Many others share another: <b>FLOPs are not runtime</b>, so cut memory traffic (RMSNorm, no biases, GQA, sliding windows, KV cache).</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: every Lecture 3 piece, compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b><a href="normalization.html">Pre-norm</a></b></td><td>stability</td><td>➖</td><td>➖</td><td>➖</td><td>➖</td></tr><tr><td><b><a href="normalization.html">RMSNorm (vs LayerNorm)</a></b></td><td>efficiency</td><td>✅ less memory traffic</td><td>✅ small (no β)</td><td>✅</td><td>✅ small</td></tr><tr><td><b><a href="normalization.html">No bias terms</a></b></td><td>efficiency + stability</td><td>✅ small</td><td>✅ small</td><td>✅ small</td><td>✅ small</td></tr><tr><td><b><a href="activations.html">SwiGLU with d_ff = 8/3</a></b></td><td>quality</td><td>➖ same FLOPs (8/3 rule)</td><td>➖ same params</td><td>➖</td><td>➖</td></tr><tr><td><b><a href="position-embeddings.html">RoPE (vs added sine/learned PE)</a></b></td><td>quality: relative position</td><td>➖ a few multiplies</td><td>➖ no parameters</td><td>➖</td><td>➖</td></tr><tr><td><b><a href="hyperparameters.html">Heads: num_heads × head_dim = d_model</a></b></td><td>more attention views</td><td>➖</td><td>➖</td><td>➖</td><td>➖</td></tr><tr><td><b><a href="hyperparameters.html">Deep vs wide (aspect ratio 100–200)</a></b></td><td>fit the hardware</td><td>✅ wider = bigger matmuls</td><td>➖</td><td>❌ deeper = more latency</td><td>➖</td></tr><tr><td><b><a href="hyperparameters.html">Bigger vocabulary</a></b></td><td>multilingual, shorter sequences</td><td>✅ fewer tokens per text</td><td>❌ bigger embedding/output</td><td>✅ fewer tokens</td><td>❌ bigger embedding/output</td></tr><tr><td><b><a href="hyperparameters.html">No dropout</a></b></td><td>efficiency (no overfitting anyway)</td><td>✅ small</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b><a href="hyperparameters.html">Weight decay</a></b></td><td>optimization (lower final loss)</td><td>➖</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b><a href="stability.html">z-loss</a></b></td><td>stability</td><td>➖ tiny extra</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b><a href="stability.html">QK-norm</a></b></td><td>stability</td><td>➖ tiny extra</td><td>➖</td><td>➖ tiny extra</td><td>➖</td></tr><tr><td><b><a href="attention-variants.html">KV cache</a></b></td><td>no recomputation</td><td>—</td><td>—</td><td>✅ huge (×t fewer FLOPs)</td><td>❌ stores k, v for every token</td></tr><tr><td><b><a href="attention-variants.html">GQA / MQA</a></b></td><td>smaller KV cache</td><td>✅ small (~12%)</td><td>✅ small</td><td>✅ less cache to read</td><td>✅ cache ÷ (query/KV heads)</td></tr><tr><td><b><a href="attention-variants.html">Sliding window + some full layers</a></b></td><td>cheaper long context</td><td>✅ n·W instead of n² (long seqs)</td><td>✅ smaller attention activations</td><td>✅ read only W tokens</td><td>✅ cache capped at W</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>The story</b>
+    <a href="#map">Map</a>
+    <a href="#c1">1 · Text to vectors</a>
+    <a href="#c2">2 · The highway</a>
+    <a href="#c3">3 · Attention</a>
+    <a href="#c4">4 · FFN</a>
+    <a href="#c5">5 · Stacking blocks</a>
+    <a href="#c6">6 · Prediction and loss</a>
+    <a href="#c7">7 · Learning</a>
+    <a href="#c8">8 · Generating text</a>
+    <a href="#threads">How it fits together</a>
+    <a href="#table">Problem → fix table</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="map"><span class="num">★</span>The map</h3>
+  <p>Follow the token from top to bottom. Each label on the right says which page explains that piece.</p>
+  <svg class="fig" viewBox="0 0 680 780" role="img" aria-label="One token through a modern LLM: tokenizer, embedding, then L blocks of RMSNorm, attention (GQA, QK-norm, RoPE, sliding window or full) and residual add, RMSNorm, SwiGLU FFN and residual add; then final norm, output layer, softmax with z-loss, and backprop with AdamW."><defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs><text x="330" y="22" font-size="14" font-weight="700" text-anchor="middle">"The cat sat on the …"</text><line x1="330" y1="28" x2="330" y2="40" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#ah)"/><rect x="220" y="42" width="220" height="34" rx="8" fill="var(--bg)" stroke="var(--line)"/><text x="330" y="64" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--ink)">Tokenizer → token ids</text><text x="462" y="64" font-size="13"><tspan class="mut">vocab 32K to 256K ·</tspan> <tspan font-weight="700" style="fill:var(--accent)">L3 p4</tspan></text><line x1="330" y1="76" x2="330" y2="94" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#ah)"/><rect x="220" y="96" width="220" height="34" rx="8" fill="var(--bg)" stroke="var(--line)"/><text x="330" y="118" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--ink)">Embedding → d_model vector</text><text x="462" y="118" font-size="13"><tspan class="mut">no position added here ·</tspan> <tspan font-weight="700" style="fill:var(--accent)">L3 p3</tspan></text><rect x="110" y="150" width="350" height="378" rx="12" fill="none" stroke="var(--muted)" stroke-dasharray="5 4"/><text x="122" y="518" font-size="13" font-weight="700" class="mut">× L blocks</text><line x1="330" y1="130" x2="330" y2="178" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#ah)"/><rect x="220" y="180" width="220" height="32" rx="8" fill="var(--green-soft)" stroke="var(--green)"/><text x="330" y="201" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--green)">RMSNorm</text><text x="462" y="201" font-size="13"><tspan class="mut">pre-norm, off highway ·</tspan> <tspan font-weight="700" style="fill:var(--accent)">L3 p1</tspan></text><line x1="330" y1="212" x2="330" y2="228" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#ah)"/><rect x="220" y="230" width="220" height="96" rx="8" fill="var(--violet-soft)" stroke="var(--violet)"/><text x="330" y="254" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--violet)">Attention</text><text x="330" y="273" font-size="12.5" text-anchor="middle" style="fill:var(--violet)">q per head, k/v shared (GQA)</text><text x="330" y="293" font-size="12.5" text-anchor="middle" style="fill:var(--violet)">QK-norm, then RoPE on q, k</text><text x="330" y="312" font-size="12.5" text-anchor="middle" style="fill:var(--violet)">window: last W, or all</text><text x="462" y="268" font-size="13"><tspan class="mut">GQA: fewer k, v ·</tspan> <tspan font-weight="700" style="fill:var(--accent)">L3 p6</tspan></text><text x="462" y="287" font-size="13"><tspan class="mut">QK-norm: bounded scores ·</tspan> <tspan font-weight="700" style="fill:var(--accent)">L3 p5</tspan></text><text x="462" y="306" font-size="13"><tspan class="mut">RoPE: distance in score ·</tspan> <tspan font-weight="700" style="fill:var(--accent)">L3 p3</tspan></text><text x="462" y="250" font-size="13"><tspan class="mut">SWA or full layer ·</tspan> <tspan font-weight="700" style="fill:var(--accent)">L3 p6</tspan></text><line x1="330" y1="326" x2="330" y2="336" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#ah)"/><circle cx="330" cy="350" r="12" fill="var(--card)" stroke="var(--muted)" stroke-width="1.2"/><text x="330" y="355" font-size="15" font-weight="700" text-anchor="middle">+</text><path d="M330 160 L180 160 L180 350 L316 350" fill="none" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#ah)"/><line x1="330" y1="362" x2="330" y2="378" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#ah)"/><rect x="220" y="380" width="220" height="32" rx="8" fill="var(--green-soft)" stroke="var(--green)"/><text x="330" y="401" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--green)">RMSNorm</text><text x="462" y="401" font-size="13"><tspan class="mut">pre-norm ·</tspan> <tspan font-weight="700" style="fill:var(--accent)">L3 p1</tspan></text><line x1="330" y1="412" x2="330" y2="428" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#ah)"/><rect x="220" y="430" width="220" height="52" rx="8" fill="var(--violet-soft)" stroke="var(--violet)"/><text x="330" y="452" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--violet)">SwiGLU FFN</text><text x="330" y="470" font-size="12.5" text-anchor="middle" style="fill:var(--violet)">content × gate, d_ff = 8/3 d</text><text x="462" y="461" font-size="13"><tspan class="mut">gated, same size as 4× ·</tspan> <tspan font-weight="700" style="fill:var(--accent)">L3 p2</tspan></text><line x1="330" y1="482" x2="330" y2="491" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#ah)"/><circle cx="330" cy="505" r="12" fill="var(--card)" stroke="var(--muted)" stroke-width="1.2"/><text x="330" y="510" font-size="15" font-weight="700" text-anchor="middle">+</text><path d="M330 368 L180 368 L180 505 L316 505" fill="none" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#ah)"/><text x="174" y="262" font-size="12" text-anchor="end" class="mut">residual</text><text x="174" y="447" font-size="12" text-anchor="end" class="mut">residual</text><text x="462" y="522" font-size="13"><tspan class="mut">aspect ratio 100 to 200 ·</tspan> <tspan font-weight="700" style="fill:var(--accent)">L3 p4</tspan></text><line x1="330" y1="517" x2="330" y2="548" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#ah)"/><rect x="220" y="550" width="220" height="32" rx="8" fill="var(--green-soft)" stroke="var(--green)"/><text x="330" y="571" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--green)">Final RMSNorm</text><text x="462" y="571" font-size="13"><tspan class="mut">final norm ·</tspan> <tspan font-weight="700" style="fill:var(--accent)">L3 p5</tspan></text><line x1="330" y1="582" x2="330" y2="598" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#ah)"/><rect x="220" y="600" width="220" height="34" rx="8" fill="var(--accent-soft)" stroke="var(--accent)"/><text x="330" y="622" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--accent)">Output layer → vocab scores</text><text x="462" y="622" font-size="13"><tspan class="mut">vocab × d_model matrix ·</tspan> <tspan font-weight="700" style="fill:var(--accent)">L3 p4</tspan></text><line x1="330" y1="634" x2="330" y2="650" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#ah)"/><rect x="220" y="652" width="220" height="34" rx="8" fill="var(--accent-soft)" stroke="var(--accent)"/><text x="330" y="674" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--accent)">Softmax over vocab → loss</text><text x="462" y="674" font-size="13"><tspan class="mut">z-loss: logits stay small ·</tspan> <tspan font-weight="700" style="fill:var(--accent)">L3 p5</tspan></text><line x1="330" y1="686" x2="330" y2="702" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#ah)"/><rect x="220" y="704" width="220" height="34" rx="8" fill="var(--accent-soft)" stroke="var(--accent)"/><text x="330" y="726" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--accent)">Backprop + AdamW update</text><text x="462" y="726" font-size="13"><tspan class="mut">6ND · weight decay ·</tspan> <tspan font-weight="700" style="fill:var(--accent)">L2, L3 p4</tspan></text><text class="mut" x="340" y="770" font-size="12.5" text-anchor="middle">L3 p = Lecture 3 page · L2 = Lecture 2 · green = norms · purple = the two sublayers</text></svg>
+
+  <p class="chap" id="c1">Chapter 1</p>
+  <h3><span class="num">1</span>Text becomes vectors</h3>
+  <p>The sentence <i>"The cat sat on the …"</i> is split into tokens by the BPE tokenizer. How many different tokens exist is the <b>vocabulary size</b>: ~30K to 50K for English-only models, ~100K to 250K for multilingual ones. Bigger means fewer tokens per text (cheaper per document, more text fits in context), but bigger embedding and output matrices. <span class="see">→ <a href="hyperparameters.html#vocab">hyperparameters</a></span></p>
+  <p>Each token id looks up one vector of size <code>d_model</code>. <b>Notice what's missing:</b> nothing about position is added here. Older models added a sine or learned position vector at this point, but that mixed absolute position into everything. Modern models wait and put position information <b>inside attention</b> (RoPE, chapter 3). <span class="see">→ <a href="position-embeddings.html">position embeddings</a></span></p>
+
+  <p class="chap" id="c2">Chapter 2</p>
+  <h3><span class="num">2</span>The residual highway</h3>
+  <p>That vector now travels down the <b>residual stream</b>: a highway through every block. Each block reads from it, computes something, and <b>adds</b> its result back (<code>x + something</code>). It never overwrites.</p>
+  <p>The single most important design rule: <b>keep the highway clean</b>. That's why norms sit <b>before</b> each sublayer (pre-norm), not on the highway (post-norm). A pure-addition highway lets gradients flow straight back to the first layers, which is what makes deep models train stably with large learning rates. <span class="see">→ <a href="normalization.html">normalization</a></span></p>
+
+  <p class="chap" id="c3">Chapter 3</p>
+  <h3><span class="num">3</span>Attention: looking at other tokens</h3>
+  <p>Inside each block, the token first does attention: "which other tokens matter to me, and what do they say?" Step by step:</p>
+  <ol>
+    <li><b>RMSNorm</b> rescales the vector to a standard size (off the highway). RMSNorm instead of LayerNorm: it drops the mean and β, works as well, and moves less data. Norms are tiny in FLOPs but memory-bound, so this saves real time. <span class="see">→ <a href="normalization.html#which">normalization</a></span></li>
+    <li><b>Make q, k, v.</b> One query per head (<code>num_heads × head_dim = d_model</code>, so more heads cost nothing extra). Keys and values are <b>shared across groups of heads (GQA)</b>: narrower W_K and W_V, almost no quality loss. <span class="see">→ <a href="hyperparameters.html#heads">heads</a>, <a href="attention-variants.html#gqa">GQA</a></span></li>
+    <li><b>QK-norm</b> (newer models) normalizes q and k, so their dot products can't grow huge and saturate the softmax. <span class="see">→ <a href="stability.html#qknorm">stability</a></span></li>
+    <li><b>RoPE</b> rotates each pair of numbers in q and k by <i>position × speed</i>. Fast pairs for nearby tokens, slow pairs for far ones. After rotation, the q · k score depends on content and on the <b>distance</b> between tokens, not on where they sit. <span class="see">→ <a href="position-embeddings.html#s4">RoPE</a></span></li>
+    <li><b>Which tokens to look at</b> depends on the layer. Most layers use a <b>sliding window</b> (the last W tokens: cheap, small cache). Every few layers is a <b>full</b> layer that can look anywhere (sometimes with no position embedding at all). <span class="see">→ <a href="attention-variants.html#swa">sliding window</a></span></li>
+    <li>Scores → softmax → weighted sum of the values → <code>W_O</code> mixes the heads → <b>add back to the highway</b>.</li>
+  </ol>
+  <div class="callout good"><b>How these pieces lean on each other:</b> GQA decides <i>how many</i> k, v exist; QK-norm keeps their scores bounded; RoPE gives the scores a sense of distance; the window decides <i>which</i> tokens get scored. RoPE handles distance inside the local layers, which is why the full layers can skip position entirely.</div>
+
+  <p class="chap" id="c4">Chapter 4</p>
+  <h3><span class="num">4</span>The FFN: thinking about what it gathered</h3>
+  <p>Attention mixed information <b>across</b> tokens. The FFN now processes each token <b>on its own</b>: another RMSNorm (pre-norm), then widen, activate, shrink back, and add to the highway.</p>
+<pre>SwiGLU(x) = ( Swish(x·W1)  ×  x·V ) · W2
+              content         gate</pre>
+  <ul>
+    <li><b>Swish</b> decides <i>if</i> each hidden number gets through (a smooth ReLU: no dead units, steadier gradients).</li>
+    <li>The <b>gate</b> (<code>x·V</code>, no activation) decides <i>how much and which direction</i>: a learned volume knob per number.</li>
+    <li>The gate adds a third matrix, so <code>d_ff</code> shrinks from <b>4×</b> to <b>8/3×</b> d_model. Same parameters, same FLOPs as the old FFN, consistently better quality.</li>
+    <li>No biases anywhere: less memory traffic, more stable.</li>
+  </ul>
+  <p class="see">→ <a href="activations.html">activations and gating</a></p>
+
+  <p class="chap" id="c5">Chapter 5</p>
+  <h3><span class="num">5</span>Stacking blocks: how deep, how wide</h3>
+  <p>That block repeats L times. Each block costs about <b>12 × d_model²</b> parameters (Q, K, V, O = 4, FFN = 8). Because size grows with width², width and depth trade off sharply: double d_model and only a quarter as many layers fit.</p>
+  <ul>
+    <li>Most models land at <b>d_model / layers ≈ 100 to 200</b>. Quality is flat across that range, so <b>hardware decides</b>: deep = more sequential steps (latency, harder to split); wide = huge layers that must be split across GPUs.</li>
+    <li>With GQA the attention part is a bit smaller (~2.5 d² instead of 4), but the FFN (8 d²) still dominates, which is why GQA barely changes training cost.</li>
+  </ul>
+  <p class="see">→ <a href="hyperparameters.html#shape">deep vs wide</a>, <a href="attention-variants.html#train">GQA training cost</a></p>
+
+  <p class="chap" id="c6">Chapter 6</p>
+  <h3><span class="num">6</span>Prediction and loss</h3>
+  <p>After the last block: a <b>final RMSNorm</b>, then the output layer gives one score (logit) per vocabulary entry, then a softmax turns them into probabilities, and the loss compares them with the true next token.</p>
+  <p>This softmax is one of the two danger spots (the other is in attention). Softmax ignores a shared shift in all logits, so they can drift huge without changing predictions, until exp() overflows. <b>z-loss</b> adds a tiny penalty on (log Z)² that keeps them near 0. <span class="see">→ <a href="stability.html#zloss">stability</a></span></p>
+
+  <p class="chap" id="c7">Chapter 7</p>
+  <h3><span class="num">7</span>Learning from the loss</h3>
+  <ul>
+    <li><b>Backprop</b>: each layer computes <code>dL/dW</code> (to update itself) and <code>dL/d(input)</code> (to pass back). Forward 2 + backward 4 = <b>6 × params × tokens</b> FLOPs. <span class="see">→ <a href="../lec02/flops-6nd.html">L2: FLOPs</a></span></li>
+    <li><b>Mixed precision</b>: heavy math in bf16 (keeps fp32's range), master weights and Adam state in fp32 so tiny updates aren't rounded away. <span class="see">→ <a href="../lec02/number-formats.html">L2: formats</a></span></li>
+    <li><b>AdamW with weight decay</b> (~0.1): every weight is pulled toward 0 by lr × λ each step while the gradient pushes it where the loss wants. Not against overfitting (LLMs barely overfit, which is also why <b>dropout is gone</b>), but to keep weights in a range where updates still matter. <span class="see">→ <a href="hyperparameters.html#reg">regularization</a></span></li>
+  </ul>
+
+  <p class="chap" id="c8">Chapter 8</p>
+  <h3><span class="num">8</span>Generating text</h3>
+  <p>Training sees all tokens at once (big matmuls, compute-bound). Generating goes <b>one token at a time</b>, and that changes what matters:</p>
+  <ul>
+    <li>The <b>KV cache</b> stores every token's k and v in every layer, so each step only processes the new token. Allowed because of the causal mask: old k, v never change.</li>
+    <li>But each step must <b>read the whole cache</b> for a little math → <b>memory-bound</b>, and a big cache means small batches.</li>
+    <li><b>GQA</b> shrinks the cache <b>per token</b> (e.g. 8× fewer k, v). <b>Sliding windows</b> cap <b>how many tokens</b> the local layers keep. Together they make long-context serving affordable.</li>
+  </ul>
+  <p class="see">→ <a href="attention-variants.html">attention variants</a>, <a href="../lec02/arithmetic-intensity.html">L2: arithmetic intensity</a></p>
+
+  <h3 id="threads"><span class="num">★</span>How it all fits together: four threads</h3>
+  <p>The pieces look separate, but they're really a few ideas applied in different places.</p>
+
+  <div class="thread">
+    <h4>Thread 1 · Keep every number in a safe range</h4>
+    <p>Training dies when numbers blow up or vanish. The same fix appears at every spot where that can happen:</p>
+    <ul>
+      <li><b>The highway:</b> pre-norm keeps norms off it, so gradients flow cleanly.</li>
+      <li><b>Each sublayer's input:</b> RMSNorm rescales it.</li>
+      <li><b>Attention scores:</b> QK-norm bounds q and k.</li>
+      <li><b>Output logits:</b> z-loss keeps them near 0.</li>
+      <li><b>The weights themselves:</b> weight decay pulls them toward 0.</li>
+      <li><b>The number format:</b> bf16 keeps fp32's range, because range matters more than precision.</li>
+    </ul>
+  </div>
+
+  <div class="thread">
+    <h4>Thread 2 · FLOPs are not runtime: cut memory traffic</h4>
+    <p>The GPU can do ~300 FLOPs in the time it fetches one byte, so anything that moves lots of data for little math is slow, whatever its FLOP count:</p>
+    <ul>
+      <li><b>RMSNorm</b> and <b>no biases</b>: fewer steps and parameters to read and write.</li>
+      <li><b>KV cache</b>: stops recomputation, but turns decoding memory-bound.</li>
+      <li><b>GQA</b> (fewer bytes per cached token) and <b>sliding windows</b> (fewer cached tokens) attack exactly that.</li>
+    </ul>
+  </div>
+
+  <div class="thread">
+    <h4>Thread 3 · Position and reach</h4>
+    <ul>
+      <li><b>RoPE</b> puts distance into every q · k score: fast pairs for nearby tokens, slow pairs for far ones.</li>
+      <li><b>Sliding-window layers</b> use it for cheap local detail; <b>full layers</b> (sometimes NoPE) find relevant content anywhere.</li>
+      <li>For long context, RoPE's speeds are rescaled (bigger base, interpolation), and staged training (short first, long last) keeps it affordable.</li>
+    </ul>
+  </div>
+
+  <div class="thread">
+    <h4>Thread 4 · Pay fairly for every improvement</h4>
+    <p>Most "better" choices are set up to cost the same as what they replace, so the comparison is fair:</p>
+    <ul>
+      <li><b>SwiGLU</b> adds a matrix → d_ff shrinks to 8/3 → same size.</li>
+      <li><b>More heads</b> → head_dim shrinks → same cost.</li>
+      <li><b>GQA</b> trades a sliver of quality for a much smaller cache.</li>
+      <li><b>Depth vs width</b> → flat quality over a broad range, so pick the shape that suits the hardware.</li>
+    </ul>
+  </div>
+
+  <h3 id="table"><span class="num">★</span>Problem → fix, at a glance</h3>
+  <div class="scroll">
+  <table>
+    <tr><th>Problem</th><th>Fix</th><th>Where</th><th>Helps</th><th>Page</th></tr>
+    <tr><td>Deep models train unstably</td><td>Pre-norm</td><td>before each sublayer</td><td>training</td><td><a href="normalization.html">1</a></td></tr>
+    <tr><td>Norms cost runtime</td><td>RMSNorm, no biases</td><td>every norm / linear layer</td><td>both</td><td><a href="normalization.html#which">1</a></td></tr>
+    <tr><td>FFN could be more expressive</td><td>SwiGLU (8/3 width)</td><td>FFN</td><td>quality</td><td><a href="activations.html">2</a></td></tr>
+    <tr><td>Attention ignores order; added positions mix in absolute place</td><td>RoPE</td><td>q, k in every layer</td><td>quality</td><td><a href="position-embeddings.html">3</a></td></tr>
+    <tr><td>Output logits drift huge</td><td>z-loss</td><td>loss</td><td>training</td><td><a href="stability.html#zloss">5</a></td></tr>
+    <tr><td>Attention scores saturate</td><td>QK-norm</td><td>q, k</td><td>training</td><td><a href="stability.html#qknorm">5</a></td></tr>
+    <tr><td>Recomputing the prefix every step</td><td>KV cache</td><td>generation</td><td>inference</td><td><a href="attention-variants.html#kv">6</a></td></tr>
+    <tr><td>KV cache too big per token</td><td>GQA / MQA</td><td>k, v projections</td><td>inference</td><td><a href="attention-variants.html#gqa">6</a></td></tr>
+    <tr><td>Attention n² and cache grows with n</td><td>Sliding window + some full layers</td><td>attention pattern</td><td>both</td><td><a href="attention-variants.html#swa">6</a></td></tr>
+    <tr><td>Weights grow, updates stop mattering</td><td>Weight decay (AdamW)</td><td>optimizer</td><td>training</td><td><a href="hyperparameters.html#reg">4</a></td></tr>
+  </table>
+  </div>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: putting it together</h2>
+  <p class="caption">These are the "big picture" questions. Answer by telling the story.</p>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Walk through what happens to one token in a modern LLaMA-style model, from text to loss.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Tokenize → embed into a d_model vector (no position added) → for each of L blocks: RMSNorm → attention (q per head, k/v shared via GQA, optional QK-norm, RoPE rotation of q and k, sliding-window or full pattern) → add to the residual stream → RMSNorm → SwiGLU FFN → add to the residual stream. Then final RMSNorm → output layer (vocab logits) → softmax → cross-entropy loss (sometimes plus z-loss).</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Which parts of the modern recipe exist mainly for training stability, and what does each one protect?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>Pre-norm: keeps the residual path clean so gradients reach early layers.</li>
+      <li>RMSNorm on sublayer inputs: keeps activations a standard size.</li>
+      <li>QK-norm: bounds attention scores so the softmax doesn't saturate.</li>
+      <li>z-loss: keeps output logits near 0 so exp() doesn't overflow.</li>
+      <li>Dropping biases, weight decay, and bf16 (range over precision) also help.</li>
+    </ul>
+    <p>Common theme: keep numbers in a safe range at every place they could blow up.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Which choices are about efficiency rather than quality? Separate training-time from inference-time savings.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p><b>Both:</b> RMSNorm and no biases (less memory traffic), sliding-window attention (n·W instead of n²; cache capped at W). <b>Mainly inference:</b> KV cache (no recomputation), GQA/MQA (smaller cache per token). <b>Training:</b> staged short-then-long training enabled by RoPE rescaling. Underlying idea: FLOPs are not runtime; memory-bound operations matter.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> How do RoPE, sliding-window attention and full-attention layers work together in recent long-context models?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Most layers use sliding-window attention with RoPE: cheap, bounded cache, precise local distance information. Every few layers use full attention to reach anywhere in the context; some models (Cohere Command A) use no position embedding there, so those layers match on content regardless of distance and avoid RoPE's long-context extrapolation issues. RoPE's speeds can also be rescaled (bigger base, interpolation) when extending context.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Several modern changes are "free upgrades". Which ones, and how are they kept at the same cost?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>SwiGLU (third matrix, so d_ff shrinks from 4× to 8/3× to keep parameters equal); multi-head attention (head_dim shrinks as heads grow, so num_heads × head_dim = d_model); RoPE (no parameters, a few multiplies on q and k); RMSNorm (cheaper than LayerNorm). GQA is a near-free trade: a tiny quality cost for a much smaller cache.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Why does GQA barely reduce training cost, while sliding-window attention can reduce it a lot?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>GQA only narrows W_K and W_V; per layer, attention goes from ~4 d² to ~2.5 d², but the FFN (8 d²) dominates, so total cost drops ~12%. Its big win is the KV cache, which only exists at inference. Sliding windows change the attention pattern itself: n·W instead of n² work, which is a large saving when sequences are much longer than the window.</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <a href="attention-variants.html"><small>← Previous</small>Attention variants</a>
+  <span class="next"><small>Next →</small>End of Lecture 3</span>
+</nav>
+
+</div>
+</body>
+</html>

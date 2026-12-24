@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The whole story: making the transformer cheaper to scale</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  .fig { width: 100%; max-width: 680px; display: block; margin: 14px auto 6px; }
+  .fig text { font-family: inherit; fill: var(--ink); }
+  .fig .mut { fill: var(--muted); }
+  .chap { font-size: 12px; font-weight: 700; color: var(--violet); text-transform: uppercase; letter-spacing: .06em; margin: 34px 0 -22px; }
+  .thread { border-left: 4px solid var(--accent); background: var(--accent-soft); border-radius: 0 10px 10px 0; padding: 12px 16px; margin: 14px 0; }
+  .thread h4 { margin: 0 0 6px; }
+  .thread ul { margin: 6px 0 0; padding-left: 20px; }
+  .see { font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec04">🔀 Lecture 4: Attention alternatives and MoE</a><span class="sep">›</span>
+  <span>The whole story</span>
+</nav>
+
+<section class="topic" id="lec04-story">
+  <span class="tag">Lecture 4 · ★ Putting it all together</span>
+  <h2>The whole story: making the transformer cheaper to scale</h2>
+  <div class="date">Written Dec 2026 · ties Lecture 4 together, building on the Lecture 3 recipe</div>
+
+  <div class="tldr">
+    <b>The story in five lines</b>
+    <ul>
+      <li>Lecture 3 gave the standard block. Lecture 4 asks: <b>where does it get expensive as we scale, and what can we swap in?</b></li>
+      <li><b>Attention</b> gets expensive with <b>long context</b> → linear attention, hybrids, sparse attention, MLA.</li>
+      <li><b>The FFN</b> gets expensive with <b>more parameters</b> → MoE: store many experts, use a few per token.</li>
+      <li>MoE saves FLOPs but brings a <b>chain of new problems</b> (routing collapse, instability, communication, dropping), each with its own fix.</li>
+      <li>Modern models (DeepSeek V3, Qwen3.6) <b>combine all of it</b>, and the theme is the same everywhere: <b>store a lot, use a little, and keep a few expensive parts for quality</b>.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: every Lecture 4 piece, compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b><a href="attention-alternatives.html">Linear attention / Mamba-2 / Gated DeltaNet</a></b></td><td>linear-cost attention</td><td>✅ n instead of n²</td><td>✅</td><td>✅ constant per token</td><td>✅ fixed-size state</td></tr><tr><td><b><a href="attention-alternatives.html">Hybrids (e.g. 3:1 or 7:1)</a></b></td><td>keep recall, most layers cheap</td><td>✅ most layers</td><td>✅ most layers</td><td>✅ most layers</td><td>✅ most layers</td></tr><tr><td><b><a href="attention-alternatives.html">Sparse attention (DSA)</a></b></td><td>attend only to chosen tokens</td><td>✅ long context</td><td>➖</td><td>✅ long context</td><td>➖ still caches all keys</td></tr><tr><td><b><a href="moe-basics.html">Mixture of experts (MoE)</a></b></td><td>more parameters, same FLOPs</td><td>✅ scales with active params</td><td>❌ all experts + communication</td><td>✅ like the active model</td><td>❌ all experts loaded</td></tr><tr><td><b><a href="moe-routing.html">Router (top-k, token choice)</a></b></td><td>choose experts per token</td><td>➖ tiny (experts × d_model per token)</td><td>➖ tiny</td><td>➖ tiny</td><td>➖ tiny</td></tr><tr><td><b><a href="moe-routing.html">Fine-grained experts</a></b></td><td>finer specialization</td><td>➖ same (if active size kept)</td><td>➖ same</td><td>➖ same</td><td>➖ same</td></tr><tr><td><b><a href="moe-routing.html">Shared experts</a></b></td><td>common knowledge, less redundancy</td><td>➖ part of active compute</td><td>➖</td><td>➖</td><td>➖</td></tr><tr><td><b><a href="moe-training.html">Balancing loss (f × P)</a></b></td><td>even expert use</td><td>✅ no idle / overloaded GPUs</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b><a href="moe-training.html">Aux-loss-free bias (DeepSeek V3)</a></b></td><td>balance without hurting quality</td><td>✅ same, no competing loss</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b><a href="moe-training.html">Router in fp32 + router z-loss</a></b></td><td>stability</td><td>➖ tiny extra</td><td>➖ tiny extra</td><td>➖</td><td>➖</td></tr><tr><td><b><a href="moe-training.html">Upcycling a dense model</a></b></td><td>cheap MoE start</td><td>✅ reuses dense pretraining</td><td>➖</td><td>—</td><td>—</td></tr><tr><td><b><a href="moe-training.html">Freeze experts when fine-tuning</a></b></td><td>avoid overfitting</td><td>✅ fewer params to update</td><td>✅ no grads / Adam state for experts</td><td>—</td><td>—</td></tr><tr><td><b><a href="moe-systems.html">Expert parallelism</a></b></td><td>fit all experts across GPUs</td><td>❌ adds all-to-all communication</td><td>✅ each GPU holds only some experts</td><td>❌ adds all-to-all communication</td><td>✅ experts split across GPUs</td></tr><tr><td><b><a href="moe-systems.html">Capacity factor + token dropping</a></b></td><td>fixed shapes, bounded load</td><td>✅ predictable, fast kernels</td><td>✅ fixed-size buffers</td><td>✅</td><td>➖</td></tr><tr><td><b><a href="moe-systems.html">MegaBlocks (block-sparse experts)</a></b></td><td>no dropping, no padding</td><td>✅ no wasted padding math</td><td>✅ no padded buffers</td><td>✅</td><td>➖</td></tr><tr><td><b><a href="moe-systems.html">Device-limited routing (DeepSeek V2)</a></b></td><td>less communication</td><td>✅ less all-to-all traffic</td><td>➖</td><td>✅ less traffic</td><td>➖</td></tr><tr><td><b><a href="moe-systems.html">Latent down-projection (Nemotron 3)</a></b></td><td>less communication</td><td>✅ smaller messages</td><td>✅ smaller experts</td><td>✅ smaller messages</td><td>✅ smaller experts</td></tr><tr><td><b><a href="moe-systems.html">MLA (latent KV cache)</a></b></td><td>smaller KV cache</td><td>➖ about the same</td><td>➖ about the same</td><td>❌ slightly more (extra projections)</td><td>✅ much smaller KV cache</td></tr><tr><td><b><a href="moe-systems.html">MTP (multi-token prediction)</a></b></td><td>denser signal, plan ahead</td><td>❌ a bit more (extra block)</td><td>❌ a bit more</td><td>✅ faster if used for drafting</td><td>➖ small extra module</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>The story</b>
+    <a href="#map">Map</a>
+    <a href="#c1">1 · Two pressures</a>
+    <a href="#c2">2 · Cheaper attention</a>
+    <a href="#c3">3 · Bigger FFN, same FLOPs</a>
+    <a href="#c4">4 · The chain of MoE problems</a>
+    <a href="#c5">5 · Two real models</a>
+    <a href="#threads">How it fits together</a>
+    <a href="#table">Problem → fix table</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="map"><span class="num">★</span>The map</h3>
+  <svg class="fig" viewBox="0 0 680 470" role="img" aria-label="The Lecture 3 block has two places where cost grows. Attention: cost grows with context length; fixes are linear attention, hybrids, sparse attention and MLA. FFN: knowledge needs parameters, which cost FLOPs; the fix is MoE, which brings balancing, stability, expert parallelism and capacity problems. At the output, MTP predicts further ahead."><defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M2 1L8 5L2 9" fill="none" stroke="var(--muted)" stroke-width="1.6" stroke-linecap="round"/></marker></defs><text x="110" y="22" font-size="13" font-weight="700" text-anchor="middle">The Lecture 3 block</text><text x="470" y="22" font-size="13" font-weight="700" text-anchor="middle">Where it gets expensive → Lecture 4 fix</text><rect x="30" y="40" width="160" height="70" rx="8" fill="var(--violet-soft)" stroke="var(--violet)"/><text x="110.0" y="62" font-size="13" text-anchor="middle" font-weight="700">Attention</text><text x="110.0" y="81" font-size="13" text-anchor="middle" class="mut">looks at other tokens</text><rect x="30" y="190" width="160" height="70" rx="8" fill="var(--green-soft)" stroke="var(--green)"/><text x="110.0" y="212" font-size="13" text-anchor="middle" font-weight="700">FFN</text><text x="110.0" y="231" font-size="13" text-anchor="middle" class="mut">thinks per token</text><rect x="30" y="360" width="160" height="60" rx="8" fill="var(--bg)" stroke="var(--line)"/><text x="110.0" y="382" font-size="13" text-anchor="middle" font-weight="700">Output head</text><text x="110.0" y="401" font-size="13" text-anchor="middle" class="mut">predicts next token</text><line x1="110" y1="110" x2="110" y2="186" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#ah)"/><line x1="110" y1="260" x2="110" y2="356" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#ah)"/><text x="120" y="152" font-size="11" class="mut">× L blocks</text><rect x="250" y="32" width="410" height="112" rx="8" fill="var(--card)" stroke="var(--violet)"/><text x="262" y="54" font-size="12" text-anchor="start" font-weight="700">Cost grows with context length</text><text x="262" y="73" font-size="12" text-anchor="start" class="mut">n² work, and the KV cache grows with every token</text><text x="262" y="92" font-size="12" text-anchor="start">• Linear attention / Gated DeltaNet: fixed-size state</text><text x="262" y="111" font-size="12" text-anchor="start">• Hybrids (3:1): mostly cheap layers, a few full ones</text><text x="262" y="130" font-size="12" text-anchor="start">• MLA: compress each token's cache · DSA: attend to fewer</text><rect x="250" y="182" width="410" height="130" rx="8" fill="var(--card)" stroke="var(--green)"/><text x="262" y="204" font-size="12" text-anchor="start" font-weight="700">Knowledge needs parameters, parameters cost FLOPs</text><text x="262" y="223" font-size="12" text-anchor="start" class="mut">a dense FFN uses every weight for every token</text><text x="262" y="242" font-size="12" text-anchor="start">• MoE: many small experts, each token uses a few</text><text x="262" y="261" font-size="12" text-anchor="start">• → no gradient for the pick → balancing (loss or bias)</text><text x="262" y="280" font-size="12" text-anchor="start">• → unstable router → fp32 + z-loss</text><text x="262" y="299" font-size="12" text-anchor="start">• → too big for one GPU → expert parallelism, all-to-all</text><rect x="250" y="352" width="410" height="76" rx="8" fill="var(--card)" stroke="var(--line)"/><text x="262" y="374" font-size="12" text-anchor="start" font-weight="700">One prediction per position is a thin signal</text><text x="262" y="393" font-size="12" text-anchor="start">• MTP: also predict the token after next</text><text x="262" y="412" font-size="12" text-anchor="start" class="mut">(denser training signal, draft for faster decoding)</text><line x1="192" y1="75" x2="246" y2="90" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#ah)"/><line x1="192" y1="225" x2="246" y2="250" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#ah)"/><line x1="192" y1="390" x2="246" y2="390" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#ah)"/><text x="340" y="455" font-size="12" text-anchor="middle" class="mut">Same recipe as Lecture 3. Lecture 4 swaps in cheaper parts where cost grows.</text></svg>
+
+  <p class="chap" id="c1">Chapter 1</p>
+  <h3><span class="num">1</span>Two pressures on the Lecture 3 block</h3>
+  <p>The Lecture 3 recipe (pre-norm, RMSNorm, RoPE, SwiGLU, GQA) is the starting point. Scaling it up runs into two walls:</p>
+  <ul>
+    <li><b>Longer context:</b> attention compares every token with every earlier token (n² work), and at inference the KV cache grows with every token. Decoding becomes memory-bound.</li>
+    <li><b>More knowledge:</b> more knowledge needs more parameters. In a dense FFN every parameter is used for every token, so more parameters means more FLOPs, always.</li>
+  </ul>
+  <p>Lecture 4 attacks each wall without throwing away the recipe.</p>
+
+  <p class="chap" id="c2">Chapter 2</p>
+  <h3><span class="num">2</span>Cheaper attention for long context</h3>
+  <p>A ladder of options, from "keep everything" to "keep a summary":</p>
+  <ul>
+    <li><b>Lecture 3 steps:</b> GQA (fewer K and V per token) and sliding windows (fewer tokens per layer).</li>
+    <li><b>MLA:</b> keep every token, but cache a <b>small compressed latent</b> instead of K and V. Fold the up-projection into the query. <span class="see">→ <a href="moe-systems.html#mla">MLA</a></span></li>
+    <li><b>Sparse attention (DSA):</b> keep every token, but attend only to the most relevant ones.</li>
+    <li><b>Linear attention / Gated DeltaNet:</b> keep only a <b>fixed-size notebook page</b> S. Forget (a), overwrite (b), filter the read (z). Constant memory, but lossy. <span class="see">→ <a href="attention-alternatives.html">attention alternatives</a></span></li>
+    <li><b>Hybrids:</b> since the notebook is lossy, keep a <b>few full-attention layers</b> (e.g. 1 in 4) for exact recall.</li>
+  </ul>
+
+  <p class="chap" id="c3">Chapter 3</p>
+  <h3><span class="num">3</span>A bigger FFN for the same FLOPs: MoE</h3>
+  <p>Replace the one FFN with <b>many smaller FFNs (experts)</b> and a <b>router</b> that picks a few per token. Total parameters (knowledge) go up; active parameters (FLOPs per token) stay small. <span class="see">→ <a href="moe-basics.html">MoE basics</a></span></p>
+  <ul>
+    <li><b>Fine-grained experts:</b> more, smaller experts → more combinations, same compute. The clear trend (8 big → 256 tiny). <span class="see">→ <a href="moe-routing.html#design">routing and design</a></span></li>
+    <li><b>Shared expert:</b> one always-on expert for common knowledge. DeepSeek adds it at full strength; Qwen scales it per token with a small gate.</li>
+    <li><b>The catch:</b> MoE saves <b>compute, not memory</b>. All experts must still be stored.</li>
+  </ul>
+
+  <p class="chap" id="c4">Chapter 4</p>
+  <h3><span class="num">4</span>The chain of problems MoE creates</h3>
+  <p>Every MoE fix exposes the next problem. The balancing chain is the most important one to be able to tell:</p>
+  <svg class="fig" viewBox="0 0 680 150" role="img" aria-label="Chain of problems and fixes: top-k pick, no gradient for the pick, rich get richer and collapse, balancing loss, the loss fights quality, DeepSeek V3 bias."><defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M2 1L8 5L2 9" fill="none" stroke="var(--muted)" stroke-width="1.6" stroke-linecap="round"/></marker></defs><rect x="10" y="40" width="96" height="56" rx="8" fill="var(--green-soft)" stroke="var(--green)"/><text x="58" y="64" font-size="12" font-weight="700" text-anchor="middle">Top-k pick</text><text x="58" y="82" font-size="11" text-anchor="middle" class="mut">router chooses</text><line x1="107" y1="68" x2="122" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#ah)"/><rect x="124" y="40" width="96" height="56" rx="8" fill="var(--red-soft)" stroke="var(--red)"/><text x="172" y="64" font-size="12" font-weight="700" text-anchor="middle">No gradient</text><text x="172" y="82" font-size="11" text-anchor="middle" class="mut">for the pick</text><line x1="221" y1="68" x2="236" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#ah)"/><rect x="238" y="40" width="96" height="56" rx="8" fill="var(--red-soft)" stroke="var(--red)"/><text x="286" y="64" font-size="12" font-weight="700" text-anchor="middle">Collapse</text><text x="286" y="82" font-size="11" text-anchor="middle" class="mut">rich get richer</text><line x1="335" y1="68" x2="350" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#ah)"/><rect x="352" y="40" width="96" height="56" rx="8" fill="var(--green-soft)" stroke="var(--green)"/><text x="400" y="64" font-size="12" font-weight="700" text-anchor="middle">Balancing loss</text><text x="400" y="82" font-size="11" text-anchor="middle" class="mut">α·N·Σ f·P</text><line x1="449" y1="68" x2="464" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#ah)"/><rect x="466" y="40" width="96" height="56" rx="8" fill="var(--red-soft)" stroke="var(--red)"/><text x="514" y="64" font-size="12" font-weight="700" text-anchor="middle">Fights quality</text><text x="514" y="82" font-size="11" text-anchor="middle" class="mut">competing loss</text><line x1="563" y1="68" x2="578" y2="68" stroke="var(--muted)" stroke-width="1.5" marker-end="url(#ah)"/><rect x="580" y="40" width="96" height="56" rx="8" fill="var(--green-soft)" stroke="var(--green)"/><text x="628" y="64" font-size="12" font-weight="700" text-anchor="middle">Bias bᵢ</text><text x="628" y="82" font-size="11" text-anchor="middle" class="mut">selection only</text><text x="340" y="22" font-size="13" font-weight="700" text-anchor="middle">Every fix creates the next problem</text><rect x="200" y="116" width="12" height="12" rx="2" fill="var(--red-soft)" stroke="var(--red)"/><text x="218" y="126" font-size="12">problem</text><rect x="320" y="116" width="12" height="12" rx="2" fill="var(--green-soft)" stroke="var(--green)"/><text x="338" y="126" font-size="12">design choice or fix</text></svg>
+  <ul>
+    <li><b>The pick has no gradient</b> (a switch, not a dimmer). Popular experts learn faster and get picked more → collapse. <span class="see">→ <a href="moe-training.html">training MoEs</a></span></li>
+    <li><b>Balancing loss</b> (α·N·Σ f·P) pushes the router away from overloaded experts, but it is a second loss that fights the main one.</li>
+    <li><b>DeepSeek V3's bias b<sub>i</sub></b> balances by nudging selection only, with no gradient. A tiny per-sequence loss stays as a safety net.</li>
+    <li><b>Unstable router</b> → keep it in fp32 and add a router z-loss.</li>
+    <li><b>Too big for one GPU</b> → expert parallelism → all-to-all dispatch and combine → limit devices per token (V2), shrink the messages (Nemotron 3). <span class="see">→ <a href="moe-systems.html">systems</a></span></li>
+    <li><b>Fixed buffers overflow</b> → token dropping, and outputs that depend on the batch → MegaBlocks.</li>
+    <li><b>Fine-tuning overfits</b> → freeze experts, tune attention and shared parts.</li>
+  </ul>
+
+  <p class="chap" id="c5">Chapter 5</p>
+  <h3><span class="num">5</span>Two real models, read with Lecture 4 eyes</h3>
+  <div class="scroll">
+  <table>
+    <tr><th></th><th>DeepSeek V3</th><th>Qwen3.6-35B-A3B</th></tr>
+    <tr><td><b>Size (total / active)</b></td><td>671B / 37B</td><td>35B / ~3B</td></tr>
+    <tr><td><b>Attention</b></td><td>Full attention with <b>MLA</b> (compressed cache)</td><td><b>Hybrid 3:1</b>: Gated DeltaNet layers + every 4th full</td></tr>
+    <tr><td><b>Long-context trick</b></td><td>Shrink each token's cache</td><td>Most layers keep a fixed-size state</td></tr>
+    <tr><td><b>FFN</b></td><td>MoE: 1 shared + 256 routed, top 8</td><td>MoE: 1 shared (gated) + 256 routed, top 8</td></tr>
+    <tr><td><b>Balancing</b></td><td>Bias b<sub>i</sub> + tiny sequence loss</td><td>Load balancing during pretraining</td></tr>
+    <tr><td><b>Extra</b></td><td>MTP (draft for speculative decoding)</td><td>MTP module (unused in normal generation)</td></tr>
+  </table>
+  </div>
+  <p>Two different answers to the attention wall (compress vs summarize), and almost the same answer to the FFN wall (fine-grained MoE with a shared expert).</p>
+
+  <h3 id="threads"><span class="num">★</span>How it all fits together: four threads</h3>
+
+  <div class="thread">
+    <h4>Thread 1 · Store a lot, use a little</h4>
+    <ul>
+      <li><b>MoE:</b> store 256 experts, use 8 per token.</li>
+      <li><b>MLA:</b> store a small latent, never build full K and V.</li>
+      <li><b>Linear attention:</b> store one fixed-size state, not the whole history.</li>
+    </ul>
+  </div>
+
+  <div class="thread">
+    <h4>Thread 2 · Mostly cheap, a little expensive</h4>
+    <ul>
+      <li><b>Hybrids:</b> 3 linear layers for every full one.</li>
+      <li><b>Shared + routed experts:</b> one generalist, many specialists.</li>
+      <li>Same pattern as Lecture 3's sliding-window + full layers. The expensive part keeps quality; the cheap parts give the savings.</li>
+    </ul>
+  </div>
+
+  <div class="thread">
+    <h4>Thread 3 · Memory and communication are the real bottleneck</h4>
+    <ul>
+      <li>Decoding is memory-bound on the KV cache → MLA, linear attention, hybrids.</li>
+      <li>MoE needs all experts in memory and moves tokens between GPUs → expert parallelism, device-limited routing, smaller messages.</li>
+      <li>MLA <b>adds</b> FLOPs to save memory, and it is still a win (Lecture 2 roofline).</li>
+    </ul>
+  </div>
+
+  <div class="thread">
+    <h4>Thread 4 · Hard choices need workarounds</h4>
+    <ul>
+      <li>Top-k is a switch with no gradient → balance with a loss or a bias, not by learning the pick directly.</li>
+      <li>Fixed buffers make choices hard too → token dropping, or MegaBlocks to avoid it.</li>
+      <li>Gates are the soft alternative used everywhere else: SwiGLU, the z gate, the shared-expert gate.</li>
+    </ul>
+  </div>
+
+  <h3 id="table"><span class="num">★</span>Problem → fix, at a glance</h3>
+  <div class="scroll">
+  <table>
+    <tr><th>Problem</th><th>Fix</th><th>Helps</th><th>Page</th></tr>
+    <tr><td>Attention n², KV cache grows with length</td><td>Linear attention / Gated DeltaNet</td><td>both</td><td><a href="attention-alternatives.html">1</a></td></tr>
+    <tr><td>Linear attention can't recall exact details</td><td>Hybrids (a few full layers)</td><td>quality</td><td><a href="attention-alternatives.html">1</a></td></tr>
+    <tr><td>KV cache too big per token</td><td>MLA</td><td>inference</td><td><a href="moe-systems.html#mla">5</a></td></tr>
+    <tr><td>More parameters means more FLOPs</td><td>MoE</td><td>both (compute)</td><td><a href="moe-basics.html">2</a></td></tr>
+    <tr><td>Big experts give few combinations</td><td>Fine-grained + shared experts</td><td>quality</td><td><a href="moe-routing.html#design">3</a></td></tr>
+    <tr><td>Routing collapses onto a few experts</td><td>Balancing loss (f × P)</td><td>training</td><td><a href="moe-training.html">4</a></td></tr>
+    <tr><td>Balancing loss hurts quality</td><td>Bias b<sub>i</sub> (aux-loss-free)</td><td>training</td><td><a href="moe-training.html">4</a></td></tr>
+    <tr><td>Router softmax unstable</td><td>fp32 router + router z-loss</td><td>training</td><td><a href="moe-training.html">4</a></td></tr>
+    <tr><td>Experts don't fit on one GPU</td><td>Expert parallelism</td><td>both (memory)</td><td><a href="moe-systems.html#ep">5</a></td></tr>
+    <tr><td>All-to-all traffic</td><td>Device-limited routing, down-projection</td><td>both</td><td><a href="moe-systems.html#comm">5</a></td></tr>
+    <tr><td>Expert buffers overflow</td><td>Capacity factor (drop) or MegaBlocks</td><td>both</td><td><a href="moe-systems.html#capacity">5</a></td></tr>
+    <tr><td>MoE overfits small fine-tuning sets</td><td>Freeze experts</td><td>fine-tuning</td><td><a href="moe-training.html">4</a></td></tr>
+    <tr><td>One prediction per position is a thin signal</td><td>MTP</td><td>training + decoding</td><td><a href="moe-systems.html#mtp">5</a></td></tr>
+  </table>
+  </div>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: putting it together</h2>
+  <p class="caption">These are the "big picture" questions. Answer by telling the story.</p>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> A dense transformer gets expensive in two places as you scale. What are they, and what does Lecture 4 do about each?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p><b>Attention</b> grows with context length: n² work in training and a KV cache that grows with every token at inference. Fixes: linear attention / Gated DeltaNet (fixed-size state), hybrids that keep a few full-attention layers for exact recall, sparse attention, and MLA (compress the cache). <b>The FFN</b> grows with parameters: more knowledge means more weights, and in a dense model every weight is used for every token. Fix: MoE, which separates parameters (stored) from FLOPs (used per token).</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> MoE saves FLOPs. List the new problems it creates and the standard fix for each.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul><li>The top-k pick has no gradient, so routing collapses (rich get richer) → balancing loss, or DeepSeek V3's bias b<sub>i</sub>.</li><li>The balancing loss competes with the main loss → bias-based (aux-loss-free) balancing.</li><li>The router softmax is unstable → fp32 router and router z-loss.</li><li>All experts don't fit on one GPU → expert parallelism, which adds all-to-all traffic → device-limited routing, smaller messages.</li><li>Fixed buffers overflow → token dropping (and batch-dependent outputs) → MegaBlocks.</li><li>Experts overfit small fine-tuning sets → freeze experts, tune attention and shared parts (or LoRA on them).</li><li>Memory still holds all experts → MoE saves compute, not memory.</li></ul>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> What idea do MoE, MLA and linear attention have in common?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Each separates what you <b>store</b> from what you <b>use</b>. MoE stores many experts but uses a few per token. MLA stores a small latent per token and rebuilds K and V only as needed (in fact folds them away). Linear attention stores a fixed-size state instead of the full history. In each case the trade is some exactness or complexity for much lower cost.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Why do almost all new efficient models mix cheap and expensive parts instead of going fully cheap?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>The cheap version loses something. Linear-attention layers compress the past and can't recall exact details from far back, so hybrids keep a few full-attention layers (e.g. 3:1). Routed experts specialize, so a shared expert keeps common knowledge always available. Sliding-window layers (Lecture 3) are paired with full layers for the same reason. Mostly cheap, a little expensive, gets most of the savings while keeping quality.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Walk through the layers of a modern hybrid MoE such as Qwen3.6-35B-A3B or DeepSeek V3.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p><b>Qwen3.6-35B-A3B:</b> 40 layers; 3 of every 4 use Gated DeltaNet linear attention (fused qkv projection, forget and write controls, an output gate) and every 4th uses full attention. Each FFN is an MoE: a router scores 256 experts and picks 8 (SwiGLU experts), plus one shared expert whose output is scaled per token by a sigmoid gate. 35B total, about 3B active. An MTP module exists for speculative decoding. <b>DeepSeek V3:</b> full attention with MLA (compressed KV cache, decoupled RoPE), MoE with 1 shared + 256 routed experts, top 8, sigmoid scores, bias-based balancing, expert parallelism, and MTP. 671B total, 37B active.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Where is the real bottleneck in Lecture 4's designs: FLOPs, memory or communication?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Mostly memory and communication. Decoding is memory-bound on the KV cache (hence MLA, linear attention, hybrids). MoE cuts FLOPs but needs all experts in memory and adds all-to-all traffic (hence expert parallelism, device-limited routing, down-projected messages). Even MLA deliberately adds FLOPs to save memory.</p>
+  </div></details>
+</div>
+
+</section>
+
+
+<nav class="pager">
+  <a href="moe-systems.html"><small>← Previous</small>Systems and DeepSeek V3</a>
+  <span class="next"><small>Next →</small>End of Lecture 4</span>
+</nav>
+
+</div>
+</body>
+</html>

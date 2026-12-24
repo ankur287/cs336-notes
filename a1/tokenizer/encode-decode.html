@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Encode and Decode</title>
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#a1">Assignment 1</a><span class="sep">›</span>
+  <a href="../../index.html#a1-tokenizer">🔤 Tokenizer</a><span class="sep">›</span>
+  <span>Encode / decode</span>
+</nav>
+
+<section class="topic" id="a1-tokenizer-encode-decode">
+  <span class="tag">Assignment 1 · Tokenizer · §2.6 · problem tokenizer</span>
+  <h2>Encode and decode: using the vocab and merges</h2>
+  <div class="date">Written Nov 2026 · all 23 tokenizer tests pass · re-code it yourself from this page</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li>Training gave us two things: <b>vocab</b> (<code>id → bytes</code>) and <b>merges</b> (ordered list of pairs). The <code>Tokenizer</code> class <b>uses</b> them; it learns nothing.</li>
+      <li><b>Encode</b> = split on special tokens (<b>keep them</b>) → pre-tokenize → each chunk to single bytes → <b>apply merges, earliest-learned first</b> → look up ids.</li>
+      <li><b>Decode</b> = look up bytes for every id → <b>join all bytes</b> → decode <b>once</b> with <code>errors="replace"</code>.</li>
+      <li><b>Lowest rank first</b> (rank = position in the merge list) is the same as replaying merges in training order.</li>
+      <li><b><code>encode_iterable</code></b> = encode line by line and <code>yield</code> ids, so huge files never sit in memory.</li>
+    </ul>
+  </div>
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#interface">1 · Interface</a>
+    <a href="#encode">2 · Encode</a>
+    <a href="#rank">3 · Why lowest rank</a>
+    <a href="#special">4 · Special tokens</a>
+    <a href="#decode">5 · Decode</a>
+    <a href="#problem">6 · 📝 Problem</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="interface"><span class="num">1</span>The class and what it holds</h3>
+  <div class="scroll">
+  <table>
+    <tr><th>Method</th><th>Does</th></tr>
+    <tr><td><code>__init__(vocab, merges, special_tokens=None)</code></td><td>prepares lookups (below)</td></tr>
+    <tr><td><code>from_files(vocab_path, merges_path, special_tokens)</code></td><td>classmethod: load saved vocab and merges, then call <code>__init__</code></td></tr>
+    <tr><td><code>encode(text) → list[int]</code></td><td>text to ids</td></tr>
+    <tr><td><code>encode_iterable(lines) → generator of int</code></td><td>lazy, for files too big for memory</td></tr>
+    <tr><td><code>decode(ids) → str</code></td><td>ids to text</td></tr>
+  </table>
+  </div>
+  <p><b>What <code>__init__</code> prepares:</b></p>
+  <ul>
+    <li><b>A copy of the vocab</b> and of the special-token list (<code>dict(vocab)</code>, <code>list(... or [])</code>). The class later <i>adds</i> to them. Without a copy, you'd change the caller's dict, because two names point at the same object.</li>
+    <li><b>Reverse map <code>bytes → id</code></b>: used at the end of encoding.</li>
+    <li><b>Special tokens missing from the vocab</b> are appended with the next free id (<code>len(self.vocab)</code>, from the <i>copy</i>, so each new token gets a new id).</li>
+    <li><b>Merge rank</b>: <code>{pair: position in merges}</code>. Rank 0 = learned first = highest priority.</li>
+    <li><b>Split pattern</b> for special tokens (section 4).</li>
+  </ul>
+
+  <h3 id="encode"><span class="num">2</span>Encode: the pipeline</h3>
+  <div class="pipe">
+    <div class="stage"><b>1 · Split</b>on special tokens, <b>keeping</b> them</div>
+    <div class="stage"><b>2 · Pre-tokenize</b>normal text → chunks with <code>PAT</code></div>
+    <div class="stage"><b>3 · Bytes</b>chunk → single-byte tokens</div>
+    <div class="stage now"><b>4 · Merge</b>apply merges, lowest rank first</div>
+    <div class="stage"><b>5 · Ids</b>bytes → id via reverse map</div>
+  </div>
+  <p><b>Worked example (handout p.10).</b> Merges in order: <code>(t,h) (␣,c) (␣,a) (th,e) (␣a,t)</code>, ranks 0 to 4. Input <code>"the cat ate"</code>.</p>
+  <div class="wordrow"><span class="freq" style="min-width:90px">pre-tokens</span><span class="chip">the</span><span class="chip">␣cat</span><span class="chip">␣ate</span></div>
+  <p class="caption" style="margin-bottom:4px">Take <code>␣ate</code>. Each round: look at every neighbouring pair, find the one with the <b>smallest rank</b>, glue it.</p>
+  <div class="wordrow"><span class="freq" style="min-width:90px">start</span><span class="chip">␣</span><span class="chip">a</span><span class="chip">t</span><span class="chip">e</span><span class="caption">pairs: (␣,a) rank 2 · (a,t) none · (t,e) none</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:90px">round 1</span><span class="chip new">␣a</span><span class="chip">t</span><span class="chip">e</span><span class="caption">pairs: (␣a,t) rank 4 · (t,e) none</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:90px">round 2</span><span class="chip new">␣at</span><span class="chip">e</span><span class="caption">(␣at,e) is not a merge → stop</span></div>
+  <p>Same for the others: <code>the</code> → <code>[the]</code> (<code>t,h</code> then <code>th,e</code>), <code>␣cat</code> → <code>[␣c, a, t]</code>. With the example vocab the ids are <b>[9, 7, 1, 5, 10, 3]</b>, matching the handout.</p>
+  <div class="callout warn"><b>One merge per round.</b> Gluing makes a <b>new token</b> that can form <b>new pairs</b> (<code>␣a</code> + <code>t</code>), and the best pair can change, so rescan after every merge. No merge ever crosses a chunk, the same rule as in training.</div>
+
+  <h3 id="rank"><span class="num">3</span>Why "lowest rank first" is the same as "replay merges in order"</h3>
+  <p>Training learned the merges in a fixed order, and an early merge can <b>block</b> a later one. Example: merges <code>(b,c)</code> first, <code>(a,b)</code> second, input <code>abc</code>:</p>
+  <div class="wordrow"><span class="freq" style="min-width:110px">earliest first</span><span class="chip">a</span><span class="chip new">bc</span><span class="caption">(b,c) merged, so (a,b) no longer exists → <b>[a, bc]</b> ✅ (what training saw)</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:110px">wrong order</span><span class="chip new">ab</span><span class="chip">c</span><span class="caption">a different tokenization ❌</span></div>
+  <p>Picking the lowest-rank pair at each step always applies the earliest-learned merge that is still possible, which reproduces training. A simpler but slower version loops over <b>all merges in order</b> and applies each wherever it occurs. Same result, much slower on long text.</p>
+
+  <h3 id="special"><span class="num">4</span>Special tokens</h3>
+  <ul>
+    <li>A special token (e.g. <code>&lt;|endoftext|&gt;</code>) is <b>one token with its own id</b>. It is never split and never merged.</li>
+    <li><b>Keep them in the split</b> by wrapping the pattern in a capturing group: <code>re.split("(a|b)", "xaybz")</code> gives <code>['x','a','y','b','z']</code>; without the parentheses you get <code>['x','y','z']</code>. (In <b>training</b> you dropped them; in <b>encode</b> you need them.)</li>
+    <li><b>Longest first</b>: sort the tokens by length, descending, so if one contains another (<code>&lt;|eot|&gt;</code> inside <code>&lt;|eot|&gt;&lt;|eot|&gt;</code>) the longer one wins. A test checks this.</li>
+    <li><b><code>re.escape</code> each token</b>, because characters like <code>|</code> have a meaning in regexes.</li>
+    <li>Each split part is either a special token (look up its id) or normal text (pre-tokenize and merge). An empty part gives no chunks.</li>
+  </ul>
+
+  <h3 id="decode"><span class="num">5</span>Decode, and encode_iterable</h3>
+  <ol>
+    <li>Look up the bytes of every id.</li>
+    <li><b>Join all of them first</b>, then <b>decode once</b>. A character can be split across tokens (remember <code>[240,159]</code> + <code>[152,173]</code> = 😭), so decoding token by token breaks it (the <code>unicode2 (b)</code> lesson).</li>
+    <li><code>errors="replace"</code>: ids that don't form valid UTF-8 become <code>�</code> (U+FFFD) instead of crashing. The handout requires this, because a user can pass any ids.</li>
+  </ol>
+  <p><b><code>encode_iterable</code></b>: for each string in the iterable (an open file gives one line at a time), <code>yield from</code> its encoding. It is a <b>generator</b>, so only one line and its ids are in memory: constant memory for any file size. Cutting at line boundaries is <b>almost always</b> safe, because words never span lines. <b>But not always:</b> a run of whitespace (like <code>"  \n\n  "</code>) can be one pre-token in the whole text but is split in two when the line break falls inside it, so line-by-line ids can differ from whole-text ids on such text (I checked this). The handout asks that "a token does not cross chunk boundaries", so on real data you cut at a safe place, such as a document boundary.</p>
+
+  <div class="prob-head" id="problem"><span class="pid">📝 Problem tokenizer (15 points)</span><span class="pq">Implement a Tokenizer class that encodes text to ids and decodes ids to text</span></div>
+  <p><b>Re-coding plan</b> (write these in order, test each):</p>
+  <ol>
+    <li><code>__init__</code>: copy vocab and specials; reverse map; add missing specials; rank dict; split pattern.</li>
+    <li><code>_encode_chunk(chunk)</code>: single bytes → loop: lowest-rank adjacent pair, merge, stop when none → ids.</li>
+    <li><code>encode</code>: split (keep specials) → special id or <code>finditer</code> + <code>_encode_chunk</code>.</li>
+    <li><code>decode</code>: join bytes, decode once with <code>errors="replace"</code>.</li>
+    <li><code>encode_iterable</code>, <code>from_files</code>.</li>
+    <li>Connect <code>get_tokenizer</code> in <code>tests/adapters.py</code>; run <code>uv run pytest tests/test_tokenizer.py</code>. Expected: <b>23 passed, 2 skipped</b> (the skipped ones are Linux-only memory tests).</li>
+  </ol>
+
+  <h4 style="margin:22px 0 6px">Traps I hit while re-coding (so I don't hit them again)</h4>
+  <div class="scroll">
+  <table>
+    <tr><th>Trap</th><th>Fix</th></tr>
+    <tr><td>Checking <code>tok in token_to_id</code> with a <b>str</b> when the keys are <b>bytes</b></td><td>convert first: <code>tok.encode("utf-8")</code></td></tr>
+    <tr><td><code>"|".join[...]</code> and a missing closing <code>)</code></td><td>call <code>join(...)</code> with a generator, close the group</td></tr>
+    <tr><td><code>bytes[b]</code></td><td><code>bytes([b])</code></td></tr>
+    <tr><td><code>if rank:</code> (rank <b>0</b> is falsy: the earliest merge is skipped)</td><td><code>if rank is not None</code></td></tr>
+    <tr><td><code>if not best_pos:</code> (position <b>0</b> is falsy)</td><td><code>if best_pos is None</code></td></tr>
+    <tr><td>Slice assignment with a bytes object on the right</td><td>the right side must be a <b>list</b>: <code>[a + b]</code></td></tr>
+    <tr><td>Using the leftover loop variable <code>idx</code> after the loop</td><td>use <code>best_pos</code></td></tr>
+    <tr><td>Returning bytes tokens from <code>_encode_chunk</code></td><td>return <b>ids</b> via the reverse map</td></tr>
+    <tr><td>Next special-token id from <code>len(vocab)</code> (the caller's dict, which never grows)</td><td><code>len(self.vocab)</code></td></tr>
+    <tr><td><code>list(special_tokens)</code> when it is <code>None</code></td><td><code>list(special_tokens or [])</code></td></tr>
+    <tr><td><code>decode</code> without <code>errors="replace"</code></td><td>add it</td></tr>
+    <tr><td>Importing <code>pretokenization_example.py</code> (it runs code on import)</td><td>copy the function you need</td></tr>
+  </table>
+  </div>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: Encode / decode</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 10 questions, built from this page and handout §2.6.</p>
+<h4>Designing the tokenizer and decoding</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> You get a trained vocab (id to bytes) and an ordered list of merges. You must build a <code>Tokenizer</code> class that also accepts special tokens. What state should the class hold after construction, and why is each piece there?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>A copy of the vocab</b> (id to bytes), because the class may add special tokens and must not change the caller's dict. Decode uses it.</li>
+      <li><b>A reverse map</b> (bytes to id), used at the end of encoding to turn final byte tokens into ids.</li>
+      <li><b>Special tokens</b> that are missing from the vocab are added with new ids. They also go in the reverse map.</li>
+      <li><b>A merge rank table</b>: pair of bytes to its position in the merge list. This answers "is this pair a merge, and how early was it learned?" in one lookup.</li>
+      <li><b>A split pattern</b> for special tokens, built once, so encode does not rebuild it on every call.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> the tokenizer learns nothing. It is a pure function of vocab, merges and specials, so it is easy to save, load and test.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Why does <code>decode</code> join the bytes of all ids first and decode to text only once? And what is <code>errors="replace"</code> for?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>One character can use up to 4 bytes, and those bytes can be split across different tokens. Decoding each token alone would fail or give wrong text on a token that holds only part of a character. So you join all bytes and decode once.</p>
+    <p>A user can pass any list of ids, for example ids a model sampled at random. The joined bytes may then not be valid UTF-8. With <code>errors="replace"</code> the bad bytes become the replacement character U+FFFD, and the call does not crash. The handout asks for this.</p>
+    <p><b>Strong candidates also mention:</b> a model that generates text one token at a time can stop in the middle of a character. In streaming output you must wait for more bytes before showing that character.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Your tokenizer looks right on small tests but gives wrong ids on real text. Two suspects: (1) the code checks "if this pair has a rank" by testing whether the rank value is truthy; (2) it checks whether a special token is in the reverse map using the string, while the map keys are bytes. Explain each bug and its effect.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>Rank 0 is falsy.</b> The first merge learned has rank 0. A truthy test treats it as "no merge", so the most important merge is never applied. The same happens with position 0. The fix is to compare with "is none" and not rely on truthiness.</li>
+      <li><b>String vs bytes.</b> The lookup never finds the string, because the keys are bytes. The special token is added again with a new id each time, or the lookup fails. No error is raised, so the bug is silent. Convert to UTF-8 bytes first.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> both bugs are silent and only change the output. That is why you compare with a trusted reference and not just "it runs".</p>
+  </div></details>
+</div>
+
+<h4>Speed and special tokens</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> A simple encoder takes one chunk, rescans all neighbouring pairs, merges the lowest-rank pair, and repeats. What is the cost for one chunk, and why is it fine on normal text? Then name two ways to make encoding faster for a big corpus.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>A chunk with n bytes needs up to n-1 merge rounds, and each round scans up to n pairs. So the cost is about n squared per chunk. Chunks are pre-tokens, usually short words, so n is small and this is fine. The slow design is the other one: looping over all merges (tens of thousands) and applying each across the text.</p>
+    <ul>
+      <li><b>Cache by chunk.</b> Words repeat a lot, so store "chunk string to ids" and skip the merge loop for chunks you have seen.</li>
+      <li><b>Avoid rescanning.</b> Update only the pairs next to the merged position, or keep candidate pairs in a priority structure ordered by rank.</li>
+      <li>Process documents in parallel, since they are independent.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> a very long pre-token (a long run of characters with no spaces) can make the n squared cost visible, so it is a good stress test.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> You split the text on special tokens before pre-tokenizing. Two special tokens overlap: <code>&lt;|eot|&gt;</code> and <code>&lt;|eot|&gt;&lt;|eot|&gt;</code>. What goes wrong with a naive split, and how do you fix it?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>A regex "A or B" tries the options from left to right and takes the first one that matches. If the short token comes first, it always wins, and the long token can never match. The input with two in a row is then encoded as two short tokens, not as one long token.</p>
+    <p>Fix: sort the special tokens by length, longest first, before building the pattern. Also escape each token, because characters like <code>|</code> have a meaning in a regex.</p>
+    <p><b>Strong candidates also mention:</b> this is the "longest match wins" rule, and you need a test for it. Also, the rule should be written down, because different libraries may choose differently.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> In training you drop the special tokens when you split. In encoding you must keep them. How do you keep them in the split? And a safety question: user text contains the literal string <code>&lt;|endoftext|&gt;</code>. What happens, and why might that be a problem in a product?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Wrap the pattern in a capturing group. Then the split returns the separators too, so you get normal text, the special token, normal text, and so on. Each part is either a special token (one id, never merged) or normal text (pre-tokenize, then merge).</p>
+    <p>If the user text contains the literal string, the tokenizer turns it into the special id. The user can then insert control tokens, like end-of-document, into the model input. In a product this can be an injection problem, so some systems let the caller choose whether special strings in user text are treated as special or as plain text.</p>
+    <p><b>Strong candidates also mention:</b> an empty part after the split just gives no ids, and the text must be the same after you join the parts.</p>
+  </div></details>
+</div>
+
+<h4>Streaming, round trip and testing</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Why is <code>encode_iterable</code> a generator, and what does "constant memory" mean here? What does the caller gain compared with calling <code>encode</code> on the whole file?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>A generator makes ids one piece at a time. Only the current line and its ids are in memory, so memory use does not grow with the file size. <code>encode</code> on a big file needs the whole text and the full list of ids at the same time, which can be many times the file size, since a Python list of ints is large.</p>
+    <p>The caller can also start using the ids at once, for example writing them to disk in batches, and can stop early.</p>
+    <p><b>Strong candidates also mention:</b> the generator is lazy, so nothing runs until someone iterates it. Also the tokenizer object itself (vocab, merges, caches) stays in memory, so a cache must have a size limit.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl vhard">Very hard</span> Someone changes <code>encode_iterable</code> to read the file in fixed blocks of 1 MB instead of lines. The output now differs from <code>encode</code> on the whole text. Explain where and why. Then: even with lines, can the results ever differ?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>Fixed blocks</b> can cut in the middle of a word. The two halves are encoded as separate chunks, and merges never cross chunks, so you get different tokens. A cut can also split a multi-byte character, a special token, or a run of spaces.</li>
+      <li><b>Lines are mostly safe</b>: a word never contains a newline. But a pre-token can be a run of whitespace, and a run of blank lines includes several newlines. The whole text might give one token for two newlines, while line-by-line gives two separate ones, if a merge for two newlines exists. Also, a special token that contains a newline would be cut apart.</li>
+    </ul>
+    <p>A safe design: cut only at a point where you know a pre-token ends, or keep a small tail buffer and prepend it to the next block.</p>
+    <p><b>Strong candidates also mention:</b> test it by encoding a file both ways and comparing ids, with files that contain blank-line runs.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Is <code>decode(encode(x)) == x</code> always true? Is <code>encode(decode(ids)) == ids</code>? Give cases where they fail.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>The first one should hold for any valid text with a byte-level tokenizer, because every string is made of bytes and the vocab has all 256 bytes. The special tokens also round-trip.</li>
+      <li>It can fail if the tokenizer normalizes text first, or if the pre-tokenizer drops some characters. Also a Python string with a lone surrogate cannot be encoded to UTF-8 at all.</li>
+      <li>The second one is not always true. Random ids may not be valid UTF-8, so decoding inserts replacement characters. Also the same text can be written by different id sequences (for example, a word split into small pieces), but encode always gives the one produced by the merges.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> the tokenizer must be deterministic: the same input always gives the same ids. Set iteration order and ties in rank must not change the result.</p>
+  </div></details>
+</div>
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> How would you test your tokenizer so you trust it before using it for a long training run? Name the checks and the inputs.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>Compare with a reference</b> that is known to be right, on many documents. Ids must match exactly.</li>
+      <li><b>Round trip</b>: decode(encode(x)) equals x on real text and on random text.</li>
+      <li><b>Handout example</b>: the string "the cat ate" must give the ids shown in the handout.</li>
+      <li><b>Edge cases</b>: empty string; only special tokens; two special tokens in a row; special token inside a sentence; non-English text and emoji; long runs of spaces and newlines; very long words.</li>
+      <li><b>Streaming</b>: <code>encode_iterable</code> on a file equals <code>encode</code> on the whole text.</li>
+      <li><b>Speed and memory</b> on a file bigger than memory.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> run these checks every time the code changes, and keep failing real inputs as new tests.</p>
+  </div></details>
+</div>
+
+</section>
+
+
+<nav class="pager">
+  <a href="bpe-training.html"><small>← Previous</small>BPE training</a>
+  <a class="next" href="tokenizers-in-practice.html"><small>Next →</small>Beyond BPE: tokenizers in practice</a>
+</nav>
+
+</div>
+</body>
+</html>

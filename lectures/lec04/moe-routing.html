@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MoE routing and expert design</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  pre .c { color: var(--muted); }
+  pre .up { color: var(--green); font-weight: 700; }
+  pre .down { color: var(--red); font-weight: 700; }
+  .fig { width: 100%; max-width: 680px; display: block; margin: 14px auto 6px; }
+  .fig text { font-family: inherit; fill: var(--ink); }
+  .fig .mut { fill: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec04">🔀 Lecture 4: Attention alternatives and MoE</a><span class="sep">›</span>
+  <span>Routing and expert design</span>
+</nav>
+
+<section class="topic" id="lec04-routing">
+  <span class="tag">Lecture 4 · Part B · 3</span>
+  <h2>MoE routing and expert design</h2>
+  <div class="date">Written Dec 2026 · concepts over exact numbers</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li>The <b>router</b> is a tiny linear layer (one vector per expert). For each token: score every expert, softmax, keep the <b>top k</b>, output = weighted sum of those experts. Almost every MoE uses this <b>token-choice top-k</b> routing (k = 1 to 8).</li>
+      <li>Two kinds of weights: <b>router weights (tiny, used for all experts)</b> and <b>expert weights (huge, run only for the top k)</b>. The saving is that unchosen expert FFNs are never run.</li>
+      <li><b>Fine-grained experts:</b> many small experts, activate more of them, same compute → far more combinations, finer specialization. Now the clear trend (DeepSeek V3: 256 tiny experts).</li>
+      <li><b>Shared experts:</b> 1 or 2 always-on experts for common knowledge. Evidence is mixed.</li>
+      <li><b>Not 10K experts (yet):</b> tiny per-expert matmuls waste the GPU, the router gets expensive, balancing gets harder, communication grows, and gains flatten.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>Router (top-k, token choice)</b></td><td>choose experts per token</td><td>➖ tiny (experts × d_model per token)</td><td>➖ tiny</td><td>➖ tiny</td><td>➖ tiny</td></tr><tr><td><b>Fine-grained experts</b></td><td>finer specialization</td><td>➖ same (if active size kept)</td><td>➖ same</td><td>➖ same</td><td>➖ same</td></tr><tr><td><b>Shared experts</b></td><td>common knowledge, less redundancy</td><td>➖ part of active compute</td><td>➖</td><td>➖</td><td>➖</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#router">1 · The router</a>
+    <a href="#batch">2 · For a whole batch</a>
+    <a href="#cost">3 · Where the saving is</a>
+    <a href="#design">4 · Fine-grained and shared</a>
+    <a href="#limit">5 · Why not 10K experts</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="router"><span class="num">1</span>How the router picks experts</h3>
+  <p>The router is <b>tiny</b>: one learned vector per expert (a single small linear layer). For each token <code>x</code>:</p>
+  <ol>
+    <li><b>Score every expert:</b> <code>score_e = x · w_e</code> ("how well does this token match expert e?").</li>
+    <li><b>Softmax</b> the scores into weights.</li>
+    <li><b>Keep the top k</b> experts; drop the rest.</li>
+    <li><b>Output</b> = weighted sum of only those experts' outputs.</li>
+  </ol>
+<pre><span class="c">4 experts, top 2</span>
+scores:      E1 = 2.0   E2 = 0.5   E3 = 1.5   E4 = −1.0
+softmax:     E1 = 0.53  E2 = 0.12  E3 = 0.32  E4 = 0.03
+keep top 2:  E1, E3
+output = 0.53 × E1(x) + 0.32 × E3(x)          <span class="c">← E2 and E4 are never run</span></pre>
+  <ul>
+    <li><b>Small variant:</b> softmax <i>then</i> top-k (DeepSeek V1–V2, Grok, Qwen: weights 0.53, 0.32) or top-k <i>then</i> softmax over just those (Mixtral, DBRX, DeepSeek V3: renormalized to 0.62, 0.38). A detail, not a big idea.</li>
+    <li>This is <b>token-choice</b> routing (each token picks its experts). Alternatives exist (experts pick tokens; global assignment; hashing as a baseline), but almost every real MoE uses token-choice top-k.</li>
+  </ul>
+  <div class="scroll">
+  <table>
+    <tr><th>k (experts per token)</th><th>Models</th></tr>
+    <tr><td>1</td><td>Switch Transformer, LLaMA 4 Maverick</td></tr>
+    <tr><td>2</td><td>GShard, Mixtral, Grok</td></tr>
+    <tr><td>4</td><td>DBRX, Qwen 1.5</td></tr>
+    <tr><td>6 to 8</td><td>DeepSeek, OLMoE</td></tr>
+  </table>
+  </div>
+
+  <h3 id="batch"><span class="num">2</span>For a whole batch</h3>
+<pre>tokens   (10K × 4096)
+· router (4096 × 8)
+= scores (10K × 8)        <span class="c">← one score per token per expert; each row: softmax, keep top k</span>
+
+<span class="c">then group tokens by expert:</span>
+10K tokens × 2 picks = 20K token-expert assignments
+perfectly balanced → each of 8 experts gets ~2,500 tokens
+each expert runs its FFN on just its tokens (a normal matmul), then each token's 2 results are combined</pre>
+  <div class="callout warn"><b>Sets up load balancing:</b> if the router sends 8,000 tokens to expert 3 and almost none to expert 5, expert 3 (and its GPU) is overloaded while expert 5 sits idle and never learns. Topic 4 covers the fixes.</div>
+
+  <h3 id="cost"><span class="num">3</span>Where the saving actually is</h3>
+  <p>A common confusion: "aren't we still multiplying the token with every expert?" No. There are <b>two different sets of weights</b>:</p>
+  <ol>
+    <li><b>Router weights: tiny.</b> One <code>d_model</code> vector per expert. Scoring all experts is just a few dot products. Done for every expert.</li>
+    <li><b>Expert weights: huge.</b> Each expert is a full FFN (W1, V, W2). <b>Only the top-k experts run.</b> Unchosen experts are never computed.</li>
+  </ol>
+<pre><span class="c">d_model = 4096, 8 experts, per token</span>
+router scores:    8 × 4096            ≈ 33K multiplies    <span class="c">← negligible</span>
+one expert FFN:   ~2 × 8 × 4096²      ≈ 270M FLOPs
+all 8 experts:                        ≈ 2.1B FLOPs        <span class="down">✗ what you'd pay without routing</span>
+top 2 only:                           ≈ 540M FLOPs        <span class="up">✓ what MoE pays</span></pre>
+  <p>The router is cheap precisely so it can decide <b>before</b> spending the expensive compute.</p>
+
+  <h3 id="design"><span class="num">4</span>Expert design: fine-grained and shared experts</h3>
+  <p><b>Idea 1, fine-grained experts:</b> instead of a few big experts, use <b>many small ones</b> and activate more, so compute stays the same.</p>
+<pre>Classic:       8 experts, full size,  pick 2   → compute = 2 full experts
+Fine-grained:  32 experts, ¼ size,    pick 8   → compute = 8 × ¼ = 2 full experts   <span class="c">(same)</span>
+
+possible combinations:   8 choose 2 = 28      vs      32 choose 8 ≈ 10 million</pre>
+  <p>Far more combinations → experts can specialize more narrowly and be mixed more flexibly. (A few generalists vs a big team of specialists you can mix and match.)</p>
+  <p><b>Idea 2, shared experts:</b> 1 or 2 experts that <b>every token always uses</b> (no routing). They handle common knowledge every token needs (grammar, frequent patterns), so routed experts don't each relearn it and can specialize more.</p>
+  <svg class="fig" viewBox="0 0 680 310" role="img" aria-label="Classic: 8 big experts, use 2. Fine-grained: 32 quarter-size experts, use 8, same compute. Fine-grained with shared: 1 always-on shared expert plus 28 small routed experts, use the shared one plus 4 routed, same compute."><text x="70" y="38" font-size="14" font-weight="700">Classic: 8 big experts, use 2</text><rect x="70" y="50" width="60" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="138" y="50" width="60" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="206" y="50" width="60" height="40" rx="3" fill="var(--violet-soft)" stroke="var(--violet)" opacity="1"/><rect x="274" y="50" width="60" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="342" y="50" width="60" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="410" y="50" width="60" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="478" y="50" width="60" height="40" rx="3" fill="var(--violet-soft)" stroke="var(--violet)" opacity="1"/><rect x="546" y="50" width="60" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><text x="70" y="128" font-size="14" font-weight="700">Fine-grained: 32 small (¼ size), use 8 (same compute)</text><rect x="70" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="87" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="104" y="140" width="15" height="40" rx="3" fill="var(--violet-soft)" stroke="var(--violet)" opacity="1"/><rect x="121" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="138" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="155" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="172" y="140" width="15" height="40" rx="3" fill="var(--violet-soft)" stroke="var(--violet)" opacity="1"/><rect x="189" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="206" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="223" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="240" y="140" width="15" height="40" rx="3" fill="var(--violet-soft)" stroke="var(--violet)" opacity="1"/><rect x="257" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="274" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="291" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="308" y="140" width="15" height="40" rx="3" fill="var(--violet-soft)" stroke="var(--violet)" opacity="1"/><rect x="325" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="342" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="359" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="376" y="140" width="15" height="40" rx="3" fill="var(--violet-soft)" stroke="var(--violet)" opacity="1"/><rect x="393" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="410" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="427" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="444" y="140" width="15" height="40" rx="3" fill="var(--violet-soft)" stroke="var(--violet)" opacity="1"/><rect x="461" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="478" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="495" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="512" y="140" width="15" height="40" rx="3" fill="var(--violet-soft)" stroke="var(--violet)" opacity="1"/><rect x="529" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="546" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="563" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="580" y="140" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="597" y="140" width="15" height="40" rx="3" fill="var(--violet-soft)" stroke="var(--violet)" opacity="1"/><text x="70" y="218" font-size="14" font-weight="700">+ Shared: 1 always-on + 28 small routed, use 4 (same compute)</text><rect x="70" y="230" width="60" height="40" rx="3" fill="var(--green-soft)" stroke="var(--green)" opacity="1"/><text x="100.0" y="255" font-size="12" text-anchor="middle" style="fill:var(--green)" font-weight="700">shared</text><rect x="138" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="155" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="172" y="230" width="15" height="40" rx="3" fill="var(--violet-soft)" stroke="var(--violet)" opacity="1"/><rect x="189" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="206" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="223" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="240" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="257" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="274" y="230" width="15" height="40" rx="3" fill="var(--violet-soft)" stroke="var(--violet)" opacity="1"/><rect x="291" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="308" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="325" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="342" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="359" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="376" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="393" y="230" width="15" height="40" rx="3" fill="var(--violet-soft)" stroke="var(--violet)" opacity="1"/><rect x="410" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="427" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="444" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="461" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="478" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="495" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="512" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="529" y="230" width="15" height="40" rx="3" fill="var(--violet-soft)" stroke="var(--violet)" opacity="1"/><rect x="546" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="563" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="580" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="597" y="230" width="15" height="40" rx="3" fill="var(--bg)" stroke="var(--line)" opacity="0.8"/><rect x="170" y="290" width="12" height="12" rx="2" fill="var(--violet-soft)" stroke="var(--violet)"/><text x="188" y="300" font-size="13">picked by the router for this token</text><rect x="430" y="290" width="12" height="12" rx="2" fill="var(--green-soft)" stroke="var(--green)"/><text x="448" y="300" font-size="13">used by every token</text></svg>
+  <p class="caption">All three rows use the same expert compute per token (equal coloured area); only the split changes.</p>
+  <ul>
+    <li><b>Fine-grained:</b> consistently helps (DeepSeek and OLMoE experiments). The clear trend.</li>
+    <li><b>Shared experts:</b> mixed evidence (DeepSeek: helps; OLMoE: no gain).</li>
+  </ul>
+  <p><b>How the shared expert is mixed in.</b> One token's MoE output has two parts:</p>
+  <pre><code>output = Σ (top k) gᵢ · Expertᵢ(x)      ← routed experts
+       +  s · SharedExpert(x)            ← shared expert</code></pre>
+  <ul>
+    <li><b>gᵢ (routed weights)</b> come from the router. The top-k experts <b>compete</b>: their weights are normalized, so more for one means less for the others.</li>
+    <li><b>s (shared weight)</b> depends on the model:
+      <ul>
+        <li><b>DeepSeek:</b> no gate, s = 1. The shared expert is always added at full strength.</li>
+        <li><b>Qwen (e.g. Qwen3.6-35B-A3B):</b> a separate <code>shared_expert_gate</code>, a tiny d_model → 1 projection plus a sigmoid, so s = sigmoid(w · x) is between 0 and 1 <b>per token</b>. It doesn't compete with the routed experts; it just turns the shared expert's volume up or down. A plain token can lean on the shared expert, while a specialized token (code, math) can turn it down and rely on its specialists.</li>
+      </ul>
+    </li>
+  </ul>
+  <p class="caption">Same gating idea as SwiGLU: a small learned knob, computed from x, decides how much of something passes. When fine-tuning with LoRA, the router and the shared-expert gate are the two controls that set the mix (which specialists, and how much of the generalist).</p>
+  <div class="scroll">
+  <table>
+    <tr><th>Model</th><th>Routed experts</th><th>Picked per token</th><th>Shared</th><th>Expert size (vs normal FFN)</th></tr>
+    <tr><td>Mixtral</td><td>8</td><td>2</td><td>0</td><td>full</td></tr>
+    <tr><td>DeepSeek V1</td><td>64</td><td>6</td><td>2</td><td>¼</td></tr>
+    <tr><td>Qwen 1.5 MoE</td><td>60</td><td>4</td><td>4</td><td>⅛</td></tr>
+    <tr><td>OLMoE</td><td>64</td><td>8</td><td>0</td><td>⅛</td></tr>
+    <tr><td><b>DeepSeek V3</b></td><td><b>256</b></td><td><b>8</b></td><td><b>1</b></td><td><b>1/14</b></td></tr>
+    <tr><td>LLaMA 4 Maverick</td><td>128</td><td>1</td><td>1</td><td>½</td></tr>
+  </table>
+  </div>
+  <p class="caption">Trend: more and smaller experts (Mixtral: 8 big → DeepSeek V3: 256 tiny).</p>
+
+  <h3 id="limit"><span class="num">5</span>Why not 10K experts (yet)?</h3>
+  <p>More experts means more combinations, but the costs grow and the gains flatten:</p>
+  <ol>
+    <li><b>The GPU gets inefficient.</b> Each expert is tiny and gets only a handful of tokens (10K tokens × 8 picks ÷ 10K experts ≈ 8 tokens each). Tiny matmuls = low arithmetic intensity = <b>memory-bound</b>: the GPU loads each expert's weights for almost no math, plus overhead from launching thousands of small operations.</li>
+    <li><b>The router stops being cheap.</b> 10K tokens × 4096 × 10K experts is now comparable to the tiny experts themselves, and picking top-k from 10K scores per token adds work.</li>
+    <li><b>Balancing and training get harder.</b> Keeping 10K experts evenly used is much harder; many would see too few tokens and stay poorly trained; the router has a much harder decision to learn.</li>
+    <li><b>More communication.</b> Experts live on different GPUs, so tokens scatter to more places in smaller messages: more overhead per useful FLOP.</li>
+    <li><b>Gains flatten.</b> 8 → 64 → 256 helps, but each further split adds less while the costs keep growing.</li>
+  </ol>
+  <div class="callout good"><b>Today's sweet spot: hundreds of experts</b> (DeepSeek V3: 256). Research has pushed to a million tiny experts with special lookup tricks, but that's not what production models do yet.</div>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: routing and expert design</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 7 questions.</p>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl easy">Easy</span> How does top-k routing work in an MoE layer?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>The router (a small linear layer with one vector per expert) scores every expert for a token (<code>x · w_e</code>), turns the scores into weights with a softmax, keeps the k highest, runs only those experts on the token, and returns their weighted sum. Variants differ in whether the softmax is applied before or after picking the top k.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> "MoE still multiplies each token with every expert, it just keeps the top k." What's wrong with that statement?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>It confuses router weights with expert weights. The token is multiplied with every expert's <i>router vector</i> (a tiny d_model vector, a few dot products). The expensive part, each expert's FFN matrices, runs only for the top-k experts; unchosen experts are never computed. E.g. d_model 4096, 8 experts: router ≈ 33K multiplies per token, each expert FFN ≈ 270M FLOPs, so top-2 costs ~540M instead of ~2.1B.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Walk through routing for a batch of 10K tokens with d_model 4096 and 8 experts.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Multiply the 10K × 4096 activations by the 4096 × 8 router matrix to get 10K × 8 scores. For each token, softmax and pick its top k. Group tokens by chosen expert (with k = 2 and perfect balance, ~2,500 tokens per expert), run each expert's FFN on its group as a normal matmul, then combine each token's k outputs with its weights.</p>
+    <p><b>Strong candidates also mention:</b> uneven groups are the load-balancing problem.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> What are fine-grained experts, and why do they help at the same compute?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Split each expert into smaller ones (e.g. ¼ size) and activate proportionally more (e.g. 8 instead of 2), so active compute is unchanged. The number of possible expert combinations explodes (28 → ~10 million in the 8→32 example), letting experts specialize more narrowly and be mixed flexibly. DeepSeek and OLMoE both found gains; DeepSeek V3 uses 256 experts at ~1/14 size with 8 active.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What are shared experts, and do they help?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>One or a few experts that every token uses, outside the router. The idea is that they learn common knowledge every token needs, freeing routed experts to specialize and reducing redundancy. Evidence is mixed: DeepSeek reported gains, OLMoE found none. DeepSeek V3 and LLaMA 4 use one; Mixtral and OLMoE use none.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> How is the shared expert's output combined with the routed experts' outputs?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Output = Σ over the top-k of gᵢ · Expertᵢ(x) + s · SharedExpert(x). The routed weights gᵢ come from the router and compete with each other (normalized over the top-k). In DeepSeek, s = 1, so the shared expert is always added in full. Qwen adds a <code>shared_expert_gate</code>: s = sigmoid(w · x), a per-token value between 0 and 1 that is separate from the router, so each token decides how much of the generalist to use.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> If fine-grained experts help, why not use 10,000 tiny experts?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>Each expert gets only a few tokens, so its matmul is tiny and memory-bound; kernel-launch overhead adds up.</li>
+      <li>Router cost (tokens × d_model × experts) and the top-k selection stop being negligible.</li>
+      <li>Load balancing and router learning get much harder; many experts would be undertrained.</li>
+      <li>More, smaller all-to-all messages between GPUs.</li>
+      <li>Returns diminish with each further split.</li>
+    </ul>
+    <p>Production models sit at hundreds of experts.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What's the difference between token-choice and expert-choice routing? Which is standard?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Token-choice: each token picks its top-k experts (experts may get uneven loads). Expert-choice: each expert picks its top tokens (balanced load by design, but some tokens may get no expert and others many). Almost all production MoEs use token-choice top-k, with extra tricks for balance.</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <a href="moe-basics.html"><small>← Previous</small>MoE: what and why</a>
+  <a class="next" href="moe-training.html"><small>Next →</small>Training MoEs</a>
+</nav>
+
+</div>
+</body>
+</html>

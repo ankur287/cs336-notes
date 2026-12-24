@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The big idea: resource accounting</title>
+<link rel="stylesheet" href="../../style.css">
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec02">🧮 Lecture 2: Resource accounting</a><span class="sep">›</span>
+  <span>The big idea</span>
+</nav>
+
+<section class="topic" id="lec02-resource-accounting">
+  <span class="tag">Lecture 2 · Resource accounting · 1</span>
+  <h2>The big idea: resource accounting</h2>
+  <div class="date">Written Dec 2026 · concepts over exact numbers</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li>There are only two resources. <b>Compute (FLOPs)</b> decides how long training takes. <b>Memory (bytes)</b> decides what fits.</li>
+      <li><b>Estimate before you run.</b> Every efficiency question is about one of the two, so say which one first.</li>
+      <li><b>Time</b> ≈ (6 × params × tokens) / (GPU speed × utilization × number of GPUs)</li>
+      <li><b>Max params</b> ≈ GPU memory / bytes per param. Training with Adam costs about <b>12 to 16 bytes per param</b>. Activations come on top, so this is an upper bound.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>Resource accounting (6·N·D, bytes per param)</b></td><td>estimate before you run</td><td>📏 time</td><td>📏 what fits</td><td>—</td><td>—</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#why">1 · Why</a>
+    <a href="#time">2 · How long?</a>
+    <a href="#fit">3 · What fits?</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="why"><span class="num">1</span>Why this matters</h3>
+  <p>The course asks: what's the best model you can train with a fixed amount of compute and memory? That is an efficiency problem, and you can't optimize what you haven't measured. So the first skill is a quick estimate on paper, done before running anything.</p>
+
+  <h3 id="time"><span class="num">2</span>How long will training take?</h3>
+  <div class="pipe">
+    <div class="stage"><b>Total work</b>≈ 6 × params × tokens</div>
+    <div class="stage"><b>Speed you get</b>GPU peak × utilization × number of GPUs</div>
+    <div class="stage now"><b>Time</b>total work / speed you get</div>
+  </div>
+  <ul>
+    <li>Cost grows with <b>params × tokens</b>. Double the model or double the data, and the cost doubles.</li>
+    <li><b>Utilization</b> is the share of the GPU's peak speed you actually get. Around half is normal.</li>
+    <li>The <b>6</b> comes from the forward pass plus the backward pass. The derivation is on a later page.</li>
+  </ul>
+
+  <h3 id="fit"><span class="num">3</span>What's the biggest model that fits?</h3>
+  <div class="pipe">
+    <div class="stage"><b>Per parameter</b>weight + gradient + optimizer state</div>
+    <div class="stage now"><b>Max params</b>GPU memory / bytes per param</div>
+    <div class="stage soon"><b>Not counted</b>activations (batch size, sequence length)</div>
+  </div>
+  <ul>
+    <li>A parameter costs much more than its own weight. Training also stores its <b>gradient</b> and the <b>optimizer state</b>.</li>
+    <li>With Adam, the <b>optimizer state is the biggest piece</b>. That's why it's about 12 to 16 bytes per parameter, not 2.</li>
+    <li><b>Activations</b> depend on batch size and sequence length, so the formula leaves them out. The answer is an upper bound.</li>
+  </ul>
+  <div class="callout good"><b>Quick check:</b> full fine-tuning of a 13B model with Adam needs about 13B × 16 bytes ≈ 200 GB before activations. It does not fit on one 80 GB GPU.</div>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: Resource accounting</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 4 questions.</p>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl easy">Easy</span> What are the two resources you account for when training a model, and what does each one limit?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>Compute</b>, counted in FLOPs. It limits how long training takes, or how big a model and dataset you can afford in a given time.</li>
+      <li><b>Memory</b>, counted in bytes. It limits what fits on the GPUs at once: parameters, gradients, optimizer state and activations.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> the two trade against each other. Many memory-saving tricks cost extra compute, and the reverse.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Estimate the training time for a model, given its parameter count, the number of training tokens and the number of GPUs. Which number in your estimate is the least certain?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Total work ≈ 6 × params × tokens. Divide by the GPU's peak speed × utilization × number of GPUs to get seconds.</p>
+    <p>The least certain number is <b>utilization</b>. It depends on the model shape, the parallelism setup and communication between GPUs, and it can easily range from 30% to 60%. That alone can move the estimate by 2×.</p>
+    <p><b>Strong candidates also mention:</b> real runs also lose time to failures, restarts and evaluation, so add a margin on top.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Will a 13B model fit on one 80 GB GPU for full fine-tuning with Adam? Show the estimate.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>No. Each parameter needs its weight, its gradient and two Adam moments, often plus an fp32 master copy of the weight. That's about 16 bytes per parameter. 13B × 16 bytes ≈ 200 GB, before activations.</p>
+    <p><b>Strong candidates also mention:</b> ways to make it fit. Shard the optimizer state across GPUs, use a lighter optimizer, or train only a small set of parameters (LoRA), so most weights need no gradient or optimizer state.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Your memory estimate says the model fits, but training runs out of memory. What did the estimate leave out?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>Activations.</b> They are saved for the backward pass and grow with batch size, sequence length and number of layers. For long sequences they can be bigger than the weights.</li>
+      <li><b>Temporary buffers</b> from individual operations and communication.</li>
+      <li><b>Fragmentation</b> in the GPU memory allocator, so free memory isn't all usable.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> the fixes. Smaller micro-batches with gradient accumulation, or recomputing activations in the backward pass instead of storing them. Both come later in this lecture.</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <span><small>← Previous</small>Start of Lecture 2</span>
+  <a class="next" href="number-formats.html"><small>Next →</small>Number formats and mixed precision</a>
+</nav>
+
+</div>
+</body>
+</html>

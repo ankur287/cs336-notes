@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Position embeddings: from PE to RoPE</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  pre .c { color: var(--muted); }
+  pre .up { color: var(--green); font-weight: 700; }
+  pre .down { color: var(--red); font-weight: 700; }
+  .fig { width: 100%; max-width: 680px; display: block; margin: 14px auto 6px; }
+  .fig text { font-family: inherit; fill: var(--ink); }
+  .fig .mut { fill: var(--muted); }
+  .vs { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 12px 0; }
+  @media (max-width: 640px) { .vs { grid-template-columns: 1fr; } }
+  .vs .panel h4 { margin: 0 0 8px; }
+  .vs .pipe { margin: 6px 0 0; flex-direction: column; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec03">🏗️ Lecture 3: Architecture</a><span class="sep">›</span>
+  <span>Position embeddings</span>
+</nav>
+
+<section class="topic" id="lec03-pos">
+  <span class="tag">Lecture 3 · Architecture · 3</span>
+  <h2>Position embeddings: from PE to RoPE</h2>
+  <div class="date">Written Dec 2026 · in plain English, the way I understood it</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li>Attention can't see word order, so position information must be added.</li>
+      <li><b>PE adds</b> sin/cos values to each token's embedding, once, at the input → the score sees <b>absolute</b> positions.</li>
+      <li><b>RoPE turns</b> each token's q and k by an angle = position × speed, in every layer → the score sees only the <b>gap</b> between tokens.</li>
+      <li>Both use the same sin/cos and the same speeds: <b>low dims turn fast, high dims turn slow</b>. Slow dims tell close vs far; fast dims give the exact gap when close.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>RoPE (vs added sine/learned PE)</b></td><td>quality: relative position</td><td>➖ a few multiplies</td><td>➖ no parameters</td><td>➖</td><td>➖</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>The story</b>
+    <a href="#s1">1 · Why positions</a>
+    <a href="#s2">2 · PE (sine)</a>
+    <a href="#s3">3 · PE's problem</a>
+    <a href="#s4">4 · RoPE step by step</a>
+    <a href="#s5">5 · Why RoPE gives distance</a>
+    <a href="#s6">6 · Side by side</a>
+    <a href="#s7">7 · Who uses what</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="s1"><span class="num">1</span>Why we need positions</h3>
+  <p>Attention compares tokens with dot products, and dot products don't know order. Without extra information, <i>"dog bites man"</i> and <i>"man bites dog"</i> look the same: the same three word vectors, shuffled. So the model has to be told <b>where each token is</b>.</p>
+
+  <h3 id="s2"><span class="num">2</span>Before: sine PE</h3>
+  <p>For each token at position <code>p</code>, compute 512 values (one per embedding dim), and <b>add</b> them to the token's embedding. Done <b>once</b>, at the input.</p>
+<pre>PE(p, 2i)   = sin(p × speed_i)      <span class="c">← even dims: sin</span>
+PE(p, 2i+1) = cos(p × speed_i)      <span class="c">← odd dims: cos (same speed as its sin partner)</span>
+
+speed_i = 1 / 10000^(2i / d)         <span class="c">← i = which pair; higher i = slower</span>
+
+input to layer 1 = word embedding + PE(p)</pre>
+  <ul>
+    <li>Each sin/cos pair is like a <b>clock hand</b>. 512 dims = 256 hands.</li>
+    <li><b>Low dims turn fast</b> (the first hand turns ~57° per position). <b>High dims turn slow</b> (the last ones barely move).</li>
+  </ul>
+
+  <p><b>Example: tokens at positions 3, 4 and 100.</b> Look at one fast hand and one slow hand:</p>
+  <svg class="fig" viewBox="0 0 680 360" role="img" aria-label="Two clock hands: the fast hand separates positions 3 and 4 but is meaningless for 3 vs 100; the slow hand barely separates 3 and 4 but clearly separates 3 and 100"><text x="180" y="24" font-size="15" font-weight="700" text-anchor="middle">Fast hand (low dims)</text><text class="mut" x="180" y="44" font-size="13" text-anchor="middle">turns 57° per position</text><circle cx="180" cy="165" r="100" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><line x1="80" y1="165" x2="280" y2="165" stroke="var(--line)" stroke-dasharray="3 4"/><line x1="180" y1="165" x2="85.9" y2="151.8" stroke="var(--violet)" stroke-width="3" stroke-linecap="round"/><circle cx="85.9" cy="151.8" r="4" fill="var(--violet)"/><line x1="180" y1="165" x2="128.8" y2="223.9" stroke="var(--green)" stroke-width="3" stroke-linecap="round"/><circle cx="128.8" cy="223.9" r="4" fill="var(--green)"/><line x1="180" y1="165" x2="233.7" y2="196.0" stroke="var(--red)" stroke-width="3" stroke-linecap="round"/><circle cx="233.7" cy="196.0" r="4" fill="var(--red)"/><circle cx="180" cy="165" r="4" fill="var(--ink)"/><text x="500" y="24" font-size="15" font-weight="700" text-anchor="middle">Slow hand (high dims)</text><text class="mut" x="500" y="44" font-size="13" text-anchor="middle">turns 0.57° per position</text><circle cx="500" cy="165" r="100" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><line x1="400" y1="165" x2="600" y2="165" stroke="var(--line)" stroke-dasharray="3 4"/><line x1="500" y1="165" x2="595.0" y2="162.2" stroke="var(--violet)" stroke-width="3" stroke-linecap="round"/><circle cx="595.0" cy="162.2" r="4" fill="var(--violet)"/><line x1="500" y1="165" x2="577.9" y2="161.9" stroke="var(--green)" stroke-width="3" stroke-linecap="round"/><circle cx="577.9" cy="161.9" r="4" fill="var(--green)"/><line x1="500" y1="165" x2="533.8" y2="113.0" stroke="var(--red)" stroke-width="3" stroke-linecap="round"/><circle cx="533.8" cy="113.0" r="4" fill="var(--red)"/><circle cx="500" cy="165" r="4" fill="var(--ink)"/><text x="180" y="292" font-size="13" text-anchor="middle">3 vs 4: <tspan font-weight="700">clearly apart</tspan></text><text x="180" y="312" font-size="13" text-anchor="middle">3 vs 100: <tspan font-weight="700">meaningless</tspan> (spun ~15 times)</text><text x="500" y="292" font-size="13" text-anchor="middle">3 vs 4: <tspan font-weight="700">almost the same</tspan></text><text x="500" y="312" font-size="13" text-anchor="middle">3 vs 100: <tspan font-weight="700">clearly apart</tspan></text><rect x="190" y="336" width="14" height="4" fill="var(--violet)"/><text x="210" y="342" font-size="13">position 3</text><rect x="300" y="336" width="14" height="4" fill="var(--green)"/><text x="320" y="342" font-size="13">position 4</text><rect x="410" y="336" width="14" height="4" fill="var(--red)"/><text x="430" y="342" font-size="13">position 100</text></svg>
+  <div class="scroll">
+  <table>
+    <tr><th>Position</th><th>Fast hand (low dims)</th><th>Slow hand (high dims)</th></tr>
+    <tr><td>3</td><td>172°</td><td>1.7°</td></tr>
+    <tr><td>4</td><td>229°</td><td>2.3°</td></tr>
+    <tr><td>100</td><td>330°</td><td>57°</td></tr>
+  </table>
+  </div>
+  <p><b>How to read distance between two tokens:</b></p>
+  <ol>
+    <li><b>Check the slow (high) dims first.</b></li>
+    <li>Almost the same → the tokens are <b>close</b>. Use the <b>fast (low) dims</b> for the exact gap (3 vs 4: 57° apart).</li>
+    <li>Clearly different → the tokens are <b>far</b>, and the slow dims say roughly how far (3 vs 100: 55° apart). The fast dims are useless here: they've spun around ~15 times, so their gap means nothing. You don't need that detail anyway.</li>
+  </ol>
+  <div class="callout good"><b>Clock picture:</b> the hour hand (slow) gives the rough distance; the minute hand (fast) gives the precise gap, but only when the times are close. With 256 hands at different speeds, every distance gets measured well by some hands.</div>
+  <p><b>Why sin and cos:</b> moving from position p to p + k turns each (sin, cos) pair by a fixed angle. That's a linear operation that depends only on k, so in principle the model can learn "k steps apart" with linear operations.</p>
+  <p class="caption"><b>Other older methods:</b> <b>learned absolute</b> (GPT-1/2/3): a learned vector per position, added the same way. <b>Relative bias</b> (T5): add a learned number to each attention score based on the distance.</p>
+
+  <h3 id="s3"><span class="num">3</span>PE's problem</h3>
+  <p>Because PE is <b>added</b> to the word vector, the attention score splits into four pieces:</p>
+<pre>(word_i + PE_i) · (word_j + PE_j)
+  = word_i·word_j   +   <span class="down">word_i·PE_j   +   PE_i·word_j</span>   +   PE_i·PE_j
+    content only        <span class="down">↑ mixed: content × absolute position ↑</span>        position</pre>
+  <p>The middle two <b>cross terms</b> mix content with <b>absolute</b> positions. So the score depends on where the tokens are, not just on how far apart they are. For language, what usually matters is the <b>distance</b> ("the word 2 before me"), not "I am word #517".</p>
+
+  <h3 id="s4"><span class="num">4</span>Now: RoPE, step by step</h3>
+  <p><b>Big idea:</b> don't add anything. Instead, <b>turn</b> each token's q and k by an amount that depends on its position.</p>
+  <div class="vs">
+    <div class="panel"><h4>PE</h4>
+      <div class="pipe">
+        <div class="stage"><b>1</b>word embedding</div>
+        <div class="stage"><b>2</b>+ sin/cos for position p</div>
+        <div class="stage now"><b>3</b>input to layer 1 (once)</div>
+      </div>
+    </div>
+    <div class="panel"><h4>RoPE</h4>
+      <div class="pipe">
+        <div class="stage"><b>1</b>q = x·W_Q, k = x·W_K (as usual)</div>
+        <div class="stage"><b>2</b>turn each pair of q and k by position × speed</div>
+        <div class="stage now"><b>3</b>dot product as usual (every layer)</div>
+      </div>
+    </div>
+  </div>
+  <p><b>The steps for one token at position <code>p</code>:</b></p>
+  <ol>
+    <li>Take its query <code>q</code> (inside each attention head, e.g. 64 numbers).</li>
+    <li>Split it into <b>pairs</b>: (q0, q1), (q2, q3), … → 32 pairs. Each pair is a little 2D arrow (x, y).</li>
+    <li>For each pair: <b>angle = p × that pair's speed</b>. Same speeds as PE: low-dim pairs fast, high-dim pairs slow.</li>
+    <li>Update the pair using that angle:
+<pre>first_new  = first·cos − second·sin
+second_new = first·sin + second·cos</pre></li>
+    <li>Put the pairs back together → <b>new q</b>. Do the same to <b>k</b> → <b>new k</b>.</li>
+  </ol>
+  <ul>
+    <li>It depends only on the token's <b>own</b> position, so each token's q and k are turned <b>once</b>, before all the dot products.</li>
+    <li>It happens <b>in every attention layer</b> (each layer makes fresh q and k).</li>
+    <li><b>v is not turned.</b> Only q and k, because they make the score.</li>
+  </ul>
+
+  <p><b>Why that formula?</b> It's the standard way to turn an arrow by an angle. It changes the <b>direction only, never the length</b>, so the word's content isn't distorted.</p>
+  <svg class="fig" viewBox="0 0 680 230" role="img" aria-label="An arrow (1, 0) turned by 60 degrees becomes (0.5, 0.87): same length, new direction"><defs><marker id="ah2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs><line x1="150" y1="170" x2="340" y2="170" stroke="var(--line)"/><line x1="190" y1="200" x2="190" y2="30" stroke="var(--line)"/><line x1="190" y1="170" x2="300" y2="170" stroke="var(--muted)" stroke-width="3" marker-end="url(#ah2)"/><line x1="190" y1="170" x2="245.0" y2="74.7" stroke="var(--violet)" stroke-width="3" marker-end="url(#ah2)"/><path d="M235 170 A45 45 0 0 0 212.5 131.0" fill="none" stroke="var(--amber)" stroke-width="2"/><text x="242" y="148" font-size="13" style="fill:var(--amber)" font-weight="700">60°</text><text class="mut" x="308" y="190" font-size="13">before: (1, 0)</text><text x="255.0" y="74.7" font-size="13" style="fill:var(--violet)" font-weight="700">after: (0.5, 0.87)</text><text x="390" y="120" font-size="13">new x = 1·cos60° − 0·sin60° = 0.5</text><text x="390" y="142" font-size="13">new y = 1·sin60° + 0·cos60° = 0.87</text><text class="mut" x="390" y="168" font-size="13">same length, new direction</text></svg>
+<pre><span class="c">check with simple arrows, turning by 90° (cos = 0, sin = 1):</span>
+(1, 0) "right" → (1·0 − 0·1,  1·1 + 0·0) = (0, 1)   "up"   ✓
+(0, 1) "up"    → (0·0 − 1·1,  0·1 + 1·0) = (−1, 0)  "left" ✓   <span class="c">← the minus makes up turn into left</span></pre>
+
+  <p><b>Worked example.</b> Token "know" at position 2, with a tiny 4-number q. Example speeds: 45° per position for pair 1 (fast), 5° for pair 2 (slow).</p>
+<pre>q = [1, 2, 3, 4]       <span class="c">pair 1 = (1, 2), pair 2 = (3, 4)</span>
+
+pair 1: angle = 2 × 45° = 90°  (cos 0, sin 1)
+   new q0 = 1·0 − 2·1 = −2
+   new q1 = 1·1 + 2·0 =  1
+pair 2: angle = 2 × 5° = 10°   (cos 0.985, sin 0.174)
+   new q2 = 3·0.985 − 4·0.174 ≈ 2.26
+   new q3 = 3·0.174 + 4·0.985 ≈ 4.46
+
+q after RoPE = [−2, 1, 2.26, 4.46]</pre>
+  <p class="caption">Same ingredients as PE (sin and cos of position × speed, same pairing: dims 0 and 1 share the fast angle, 2 and 3 the slow one). PE adds them; RoPE multiplies them in.</p>
+
+  <h3 id="s5"><span class="num">5</span>Why RoPE gives distance</h3>
+  <p><b>One fact:</b> the dot product of two arrows depends only on their lengths and <b>the angle between them</b>. Turning doesn't change lengths, so only the angle between them matters.</p>
+  <p>q is turned by <b>i steps</b>, k by <b>j steps</b> → the angle between them changes by <b>(i − j) steps</b>. Example: one pair, 30° per position, and "we" and "know" both start pointing the same way (score 1.0 without RoPE):</p>
+  <svg class="fig" viewBox="0 0 680 300" role="img" aria-label="Three cases with 30 degrees per position: we at 1 and know at 2, angle 30 degrees, score 0.87; we at 6 and know at 7, angle 30 degrees, score 0.87; we at 1 and know at 4, angle 90 degrees, score 0"><defs><marker id="ah3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs><text x="120" y="24" font-size="14" font-weight="700" text-anchor="middle">A · we@1, know@2</text><circle cx="120" cy="130" r="80" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><line x1="120" y1="130" x2="182.4" y2="94.0" stroke="var(--violet)" stroke-width="3" marker-end="url(#ah3)"/><line x1="120" y1="130" x2="156.0" y2="67.6" stroke="var(--green)" stroke-width="3" marker-end="url(#ah3)"/><text x="120" y="238" font-size="13" text-anchor="middle">angle between = <tspan font-weight="700">30°</tspan> (gap 1)</text><text x="120" y="260" font-size="14" text-anchor="middle" font-weight="700">score = 0.87</text><text x="340" y="24" font-size="14" font-weight="700" text-anchor="middle">B · we@6, know@7</text><circle cx="340" cy="130" r="80" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><line x1="340" y1="130" x2="268.0" y2="130.0" stroke="var(--violet)" stroke-width="3" marker-end="url(#ah3)"/><line x1="340" y1="130" x2="277.6" y2="166.0" stroke="var(--green)" stroke-width="3" marker-end="url(#ah3)"/><text x="340" y="238" font-size="13" text-anchor="middle">angle between = <tspan font-weight="700">30°</tspan> (gap 1)</text><text x="340" y="260" font-size="14" text-anchor="middle" font-weight="700">score = 0.87</text><text x="560" y="24" font-size="14" font-weight="700" text-anchor="middle">C · we@1, know@4</text><circle cx="560" cy="130" r="80" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5"/><line x1="560" y1="130" x2="622.4" y2="94.0" stroke="var(--violet)" stroke-width="3" marker-end="url(#ah3)"/><line x1="560" y1="130" x2="524.0" y2="67.6" stroke="var(--green)" stroke-width="3" marker-end="url(#ah3)"/><text x="560" y="238" font-size="13" text-anchor="middle">angle between = <tspan font-weight="700">90°</tspan> (gap 3)</text><text x="560" y="260" font-size="14" text-anchor="middle" font-weight="700">score = 0</text><rect x="200" y="280" width="14" height="4" fill="var(--violet)"/><text x="220" y="286" font-size="13">k of "we" (turned j × 30°)</text><rect x="400" y="280" width="14" height="4" fill="var(--green)"/><text x="420" y="286" font-size="13">q of "know" (turned i × 30°)</text></svg>
+  <ul>
+    <li><b>A and B:</b> same gap (1) at different places → same score (0.87). Moving both words later turns both further by the same amount, so the angle between them doesn't change.</li>
+    <li><b>C:</b> different gap (3) → different score (0).</li>
+    <li>So the score depends <b>only on the gap</b>, not on where the words are.</li>
+  </ul>
+
+  <p><b>With all the pairs together:</b> the full dot product is the sum of each pair's piece, and each piece depends on <b>gap × that pair's speed</b>. Same reading as PE: fast pairs for small gaps, slow pairs for big gaps.</p>
+  <svg class="fig" viewBox="0 0 680 305" role="img" aria-label="Score piece versus gap: the fast pair oscillates rapidly and is only informative for small gaps; the slow pair declines smoothly and separates large gaps"><line x1="70" y1="155.0" x2="630" y2="155.0" stroke="var(--line)"/><line x1="70" y1="245" x2="70" y2="65" stroke="var(--line)"/><path d="M70.0 65.0 L71.4 67.8 L72.8 76.0 L74.2 89.1 L75.6 106.4 L77.0 126.6 L78.4 148.6 L79.8 171.0 L81.2 192.5 L82.6 211.5 L84.0 227.1 L85.4 238.2 L86.8 244.1 L88.2 244.5 L89.6 239.3 L91.0 228.9 L92.4 213.8 L93.8 195.1 L95.2 174.0 L96.6 151.6 L98.0 129.5 L99.4 108.9 L100.8 91.2 L102.2 77.5 L103.6 68.6 L105.0 65.0 L106.4 67.1 L107.8 74.6 L109.2 87.1 L110.6 103.9 L112.0 123.8 L113.4 145.7 L114.8 168.1 L116.2 189.7 L117.6 209.2 L119.0 225.3 L120.4 237.0 L121.8 243.6 L123.2 244.7 L124.6 240.3 L126.0 230.5 L127.4 216.1 L128.8 197.8 L130.2 176.9 L131.6 154.6 L133.0 132.3 L134.4 111.5 L135.8 93.4 L137.2 79.1 L138.6 69.5 L140.0 65.2 L141.4 66.5 L142.8 73.3 L144.2 85.2 L145.6 101.5 L147.0 121.0 L148.4 142.7 L149.8 165.1 L151.2 186.9 L152.6 206.8 L154.0 223.4 L155.4 235.7 L156.8 243.1 L158.2 244.9 L159.6 241.2 L161.0 232.1 L162.4 218.2 L163.8 200.4 L165.2 179.8 L166.6 157.6 L168.0 135.3 L169.4 114.1 L170.8 95.6 L172.2 80.7 L173.6 70.4 L175.0 65.4 L176.4 66.0 L177.8 72.1 L179.2 83.4 L180.6 99.1 L182.0 118.3 L183.4 139.7 L184.8 162.2 L186.2 184.1 L187.6 204.3 L189.0 221.4 L190.4 234.4 L191.8 242.4 L193.2 245.0 L194.6 242.0 L196.0 233.6 L197.4 220.3 L198.8 203.0 L200.2 182.6 L201.6 160.6 L203.0 138.2 L204.4 116.8 L205.8 97.8 L207.2 82.4 L208.6 71.5 L210.0 65.8 L211.4 65.6 L212.8 71.0 L214.2 81.6 L215.6 96.8 L217.0 115.6 L218.4 136.8 L219.8 159.2 L221.2 181.3 L222.6 201.8 L224.0 219.3 L225.4 232.9 L226.8 241.6 L228.2 245.0 L229.6 242.7 L231.0 235.0 L232.4 222.3 L233.8 205.5 L235.2 185.4 L236.6 163.5 L238.0 141.1 L239.4 119.5 L240.8 100.2 L242.2 84.2 L243.6 72.7 L245.0 66.2 L246.4 65.3 L247.8 70.0 L249.2 79.9 L250.6 94.5 L252.0 112.9 L253.4 133.9 L254.8 156.2 L256.2 178.4 L257.6 199.2 L259.0 217.2 L260.4 231.4 L261.8 240.8 L263.2 244.9 L264.6 243.3 L266.0 236.3 L267.4 224.3 L268.8 207.9 L270.2 188.2 L271.6 166.5 L273.0 144.1 L274.4 122.3 L275.8 102.6 L277.2 86.1 L278.6 73.9 L280.0 66.8 L281.4 65.1 L282.8 69.0 L284.2 78.3 L285.6 92.4 L287.0 110.3 L288.4 131.0 L289.8 153.2 L291.2 175.5 L292.6 196.6 L294.0 215.0 L295.4 229.7 L296.8 239.8 L298.2 244.6 L299.6 243.9 L301.0 237.6 L302.4 226.1 L303.8 210.3 L305.2 191.0 L306.6 169.5 L308.0 147.0 L309.4 125.1 L310.8 105.0 L312.2 88.1 L313.6 75.3 L315.0 67.4 L316.4 65.0 L317.8 68.2 L319.2 76.8 L320.6 90.2 L322.0 107.7 L323.4 128.1 L324.8 150.2 L326.2 172.6 L327.6 193.9 L329.0 212.8 L330.4 228.0 L331.8 238.8 L333.2 244.3 L334.6 244.3 L336.0 238.7 L337.4 227.9 L338.8 212.6 L340.2 193.7 L341.6 172.4 L343.0 150.0 L344.4 127.9 L345.8 107.6 L347.2 90.1 L348.6 76.7 L350.0 68.2 L351.4 65.0 L352.8 67.5 L354.2 75.4 L355.6 88.2 L357.0 105.2 L358.4 125.3 L359.8 147.2 L361.2 169.7 L362.6 191.2 L364.0 210.4 L365.4 226.3 L366.8 237.6 L368.2 243.9 L369.6 244.6 L371.0 239.8 L372.4 229.6 L373.8 214.9 L375.2 196.4 L376.6 175.3 L378.0 153.0 L379.4 130.8 L380.8 110.1 L382.2 92.2 L383.6 78.2 L385.0 69.0 L386.4 65.1 L387.8 66.8 L389.2 74.0 L390.6 86.2 L392.0 102.7 L393.4 122.5 L394.8 144.3 L396.2 166.7 L397.6 188.4 L399.0 208.1 L400.4 224.4 L401.8 236.4 L403.2 243.4 L404.6 244.8 L406.0 240.7 L407.4 231.3 L408.8 217.1 L410.2 199.0 L411.6 178.2 L413.0 156.0 L414.4 133.7 L415.8 112.7 L417.2 94.4 L418.6 79.8 L420.0 69.9 L421.4 65.3 L422.8 66.3 L424.2 72.8 L425.6 84.4 L427.0 100.3 L428.4 119.7 L429.8 141.3 L431.2 163.7 L432.6 185.6 L434.0 205.6 L435.4 222.5 L436.8 235.1 L438.2 242.8 L439.6 245.0 L441.0 241.6 L442.4 232.8 L443.8 219.2 L445.2 201.6 L446.6 181.1 L448.0 159.0 L449.4 136.6 L450.8 115.4 L452.2 96.6 L453.6 81.5 L455.0 70.9 L456.4 65.6 L457.8 65.8 L459.2 71.6 L460.6 82.5 L462.0 98.0 L463.4 117.0 L464.8 138.4 L466.2 160.8 L467.6 182.8 L469.0 203.1 L470.4 220.4 L471.8 233.7 L473.2 242.1 L474.6 245.0 L476.0 242.3 L477.4 234.3 L478.8 221.3 L480.2 204.1 L481.6 183.9 L483.0 162.0 L484.4 139.5 L485.8 118.1 L487.2 98.9 L488.6 83.3 L490.0 72.0 L491.4 66.0 L492.8 65.5 L494.2 70.5 L495.6 80.8 L497.0 95.7 L498.4 114.3 L499.8 135.4 L501.2 157.8 L502.6 180.0 L504.0 200.6 L505.4 218.4 L506.8 232.2 L508.2 241.2 L509.6 244.9 L511.0 243.0 L512.4 235.6 L513.8 223.2 L515.2 206.6 L516.6 186.8 L518.0 164.9 L519.4 142.5 L520.8 120.8 L522.2 101.3 L523.6 85.1 L525.0 73.2 L526.4 66.5 L527.8 65.2 L529.2 69.5 L530.6 79.2 L532.0 93.5 L533.4 111.7 L534.8 132.5 L536.2 154.8 L537.6 177.1 L539.0 198.0 L540.4 216.2 L541.8 230.6 L543.2 240.3 L544.6 244.8 L546.0 243.6 L547.4 236.9 L548.8 225.2 L550.2 209.0 L551.6 189.5 L553.0 167.9 L554.4 145.5 L555.8 123.6 L557.2 103.7 L558.6 87.0 L560.0 74.5 L561.4 67.1 L562.8 65.1 L564.2 68.6 L565.6 77.6 L567.0 91.4 L568.4 109.1 L569.8 129.7 L571.2 151.8 L572.6 174.2 L574.0 195.3 L575.4 214.0 L576.8 229.0 L578.2 239.4 L579.6 244.5 L581.0 244.1 L582.4 238.1 L583.8 227.0 L585.2 211.4 L586.6 192.3 L588.0 170.8 L589.4 148.4 L590.8 126.4 L592.2 106.2 L593.6 89.0 L595.0 75.9 L596.4 67.7 L597.8 65.0 L599.2 67.8 L600.6 76.1 L602.0 89.3 L603.4 106.5 L604.8 126.8 L606.2 148.8 L607.6 171.2 L609.0 192.6 L610.4 211.7 L611.8 227.2 L613.2 238.3 L614.6 244.1 L616.0 244.4 L617.4 239.2 L618.8 228.7 L620.2 213.7 L621.6 195.0 L623.0 173.8 L624.4 151.4 L625.8 129.3 L627.2 108.7 L628.6 91.1 L630.0 77.4" fill="none" stroke="var(--red)" stroke-width="1.4" opacity="0.75"/><path d="M70.0 65.0 L71.4 65.0 L72.8 65.0 L74.2 65.0 L75.6 65.0 L77.0 65.0 L78.4 65.0 L79.8 65.0 L81.2 65.0 L82.6 65.0 L84.0 65.0 L85.4 65.0 L86.8 65.0 L88.2 65.0 L89.6 65.1 L91.0 65.1 L92.4 65.1 L93.8 65.1 L95.2 65.1 L96.6 65.1 L98.0 65.1 L99.4 65.1 L100.8 65.1 L102.2 65.1 L103.6 65.2 L105.0 65.2 L106.4 65.2 L107.8 65.2 L109.2 65.2 L110.6 65.2 L112.0 65.3 L113.4 65.3 L114.8 65.3 L116.2 65.3 L117.6 65.3 L119.0 65.3 L120.4 65.4 L121.8 65.4 L123.2 65.4 L124.6 65.4 L126.0 65.4 L127.4 65.5 L128.8 65.5 L130.2 65.5 L131.6 65.5 L133.0 65.6 L134.4 65.6 L135.8 65.6 L137.2 65.6 L138.6 65.7 L140.0 65.7 L141.4 65.7 L142.8 65.8 L144.2 65.8 L145.6 65.8 L147.0 65.8 L148.4 65.9 L149.8 65.9 L151.2 65.9 L152.6 66.0 L154.0 66.0 L155.4 66.0 L156.8 66.1 L158.2 66.1 L159.6 66.1 L161.0 66.2 L162.4 66.2 L163.8 66.3 L165.2 66.3 L166.6 66.3 L168.0 66.4 L169.4 66.4 L170.8 66.5 L172.2 66.5 L173.6 66.5 L175.0 66.6 L176.4 66.6 L177.8 66.7 L179.2 66.7 L180.6 66.7 L182.0 66.8 L183.4 66.8 L184.8 66.9 L186.2 66.9 L187.6 67.0 L189.0 67.0 L190.4 67.1 L191.8 67.1 L193.2 67.2 L194.6 67.2 L196.0 67.3 L197.4 67.3 L198.8 67.4 L200.2 67.4 L201.6 67.5 L203.0 67.5 L204.4 67.6 L205.8 67.6 L207.2 67.7 L208.6 67.7 L210.0 67.8 L211.4 67.9 L212.8 67.9 L214.2 68.0 L215.6 68.0 L217.0 68.1 L218.4 68.1 L219.8 68.2 L221.2 68.3 L222.6 68.3 L224.0 68.4 L225.4 68.4 L226.8 68.5 L228.2 68.6 L229.6 68.6 L231.0 68.7 L232.4 68.8 L233.8 68.8 L235.2 68.9 L236.6 69.0 L238.0 69.0 L239.4 69.1 L240.8 69.2 L242.2 69.2 L243.6 69.3 L245.0 69.4 L246.4 69.4 L247.8 69.5 L249.2 69.6 L250.6 69.6 L252.0 69.7 L253.4 69.8 L254.8 69.9 L256.2 69.9 L257.6 70.0 L259.0 70.1 L260.4 70.2 L261.8 70.2 L263.2 70.3 L264.6 70.4 L266.0 70.5 L267.4 70.5 L268.8 70.6 L270.2 70.7 L271.6 70.8 L273.0 70.8 L274.4 70.9 L275.8 71.0 L277.2 71.1 L278.6 71.2 L280.0 71.3 L281.4 71.3 L282.8 71.4 L284.2 71.5 L285.6 71.6 L287.0 71.7 L288.4 71.8 L289.8 71.8 L291.2 71.9 L292.6 72.0 L294.0 72.1 L295.4 72.2 L296.8 72.3 L298.2 72.4 L299.6 72.5 L301.0 72.5 L302.4 72.6 L303.8 72.7 L305.2 72.8 L306.6 72.9 L308.0 73.0 L309.4 73.1 L310.8 73.2 L312.2 73.3 L313.6 73.4 L315.0 73.5 L316.4 73.6 L317.8 73.7 L319.2 73.8 L320.6 73.9 L322.0 74.0 L323.4 74.1 L324.8 74.2 L326.2 74.3 L327.6 74.4 L329.0 74.5 L330.4 74.6 L331.8 74.7 L333.2 74.8 L334.6 74.9 L336.0 75.0 L337.4 75.1 L338.8 75.2 L340.2 75.3 L341.6 75.4 L343.0 75.5 L344.4 75.6 L345.8 75.7 L347.2 75.8 L348.6 75.9 L350.0 76.0 L351.4 76.1 L352.8 76.2 L354.2 76.3 L355.6 76.5 L357.0 76.6 L358.4 76.7 L359.8 76.8 L361.2 76.9 L362.6 77.0 L364.0 77.1 L365.4 77.2 L366.8 77.3 L368.2 77.5 L369.6 77.6 L371.0 77.7 L372.4 77.8 L373.8 77.9 L375.2 78.0 L376.6 78.2 L378.0 78.3 L379.4 78.4 L380.8 78.5 L382.2 78.6 L383.6 78.7 L385.0 78.9 L386.4 79.0 L387.8 79.1 L389.2 79.2 L390.6 79.4 L392.0 79.5 L393.4 79.6 L394.8 79.7 L396.2 79.8 L397.6 80.0 L399.0 80.1 L400.4 80.2 L401.8 80.3 L403.2 80.5 L404.6 80.6 L406.0 80.7 L407.4 80.8 L408.8 81.0 L410.2 81.1 L411.6 81.2 L413.0 81.4 L414.4 81.5 L415.8 81.6 L417.2 81.8 L418.6 81.9 L420.0 82.0 L421.4 82.1 L422.8 82.3 L424.2 82.4 L425.6 82.5 L427.0 82.7 L428.4 82.8 L429.8 82.9 L431.2 83.1 L432.6 83.2 L434.0 83.4 L435.4 83.5 L436.8 83.6 L438.2 83.8 L439.6 83.9 L441.0 84.0 L442.4 84.2 L443.8 84.3 L445.2 84.5 L446.6 84.6 L448.0 84.7 L449.4 84.9 L450.8 85.0 L452.2 85.2 L453.6 85.3 L455.0 85.4 L456.4 85.6 L457.8 85.7 L459.2 85.9 L460.6 86.0 L462.0 86.2 L463.4 86.3 L464.8 86.5 L466.2 86.6 L467.6 86.7 L469.0 86.9 L470.4 87.0 L471.8 87.2 L473.2 87.3 L474.6 87.5 L476.0 87.6 L477.4 87.8 L478.8 87.9 L480.2 88.1 L481.6 88.2 L483.0 88.4 L484.4 88.5 L485.8 88.7 L487.2 88.8 L488.6 89.0 L490.0 89.1 L491.4 89.3 L492.8 89.5 L494.2 89.6 L495.6 89.8 L497.0 89.9 L498.4 90.1 L499.8 90.2 L501.2 90.4 L502.6 90.5 L504.0 90.7 L505.4 90.9 L506.8 91.0 L508.2 91.2 L509.6 91.3 L511.0 91.5 L512.4 91.7 L513.8 91.8 L515.2 92.0 L516.6 92.1 L518.0 92.3 L519.4 92.5 L520.8 92.6 L522.2 92.8 L523.6 92.9 L525.0 93.1 L526.4 93.3 L527.8 93.4 L529.2 93.6 L530.6 93.8 L532.0 93.9 L533.4 94.1 L534.8 94.3 L536.2 94.4 L537.6 94.6 L539.0 94.8 L540.4 94.9 L541.8 95.1 L543.2 95.3 L544.6 95.4 L546.0 95.6 L547.4 95.8 L548.8 95.9 L550.2 96.1 L551.6 96.3 L553.0 96.5 L554.4 96.6 L555.8 96.8 L557.2 97.0 L558.6 97.1 L560.0 97.3 L561.4 97.5 L562.8 97.7 L564.2 97.8 L565.6 98.0 L567.0 98.2 L568.4 98.4 L569.8 98.5 L571.2 98.7 L572.6 98.9 L574.0 99.1 L575.4 99.2 L576.8 99.4 L578.2 99.6 L579.6 99.8 L581.0 99.9 L582.4 100.1 L583.8 100.3 L585.2 100.5 L586.6 100.7 L588.0 100.8 L589.4 101.0 L590.8 101.2 L592.2 101.4 L593.6 101.6 L595.0 101.7 L596.4 101.9 L597.8 102.1 L599.2 102.3 L600.6 102.5 L602.0 102.6 L603.4 102.8 L604.8 103.0 L606.2 103.2 L607.6 103.4 L609.0 103.6 L610.4 103.8 L611.8 103.9 L613.2 104.1 L614.6 104.3 L616.0 104.5 L617.4 104.7 L618.8 104.9 L620.2 105.1 L621.6 105.2 L623.0 105.4 L624.4 105.6 L625.8 105.8 L627.2 106.0 L628.6 106.2 L630.0 106.4" fill="none" stroke="var(--violet)" stroke-width="3"/><text class="mut" x="62" y="69.0" font-size="12" text-anchor="end">1</text><text class="mut" x="62" y="159.0" font-size="12" text-anchor="end">0</text><text class="mut" x="62" y="249.0" font-size="12" text-anchor="end">-1</text><text class="mut" x="70.0" y="263" font-size="12" text-anchor="middle">0</text><text class="mut" x="126.0" y="263" font-size="12" text-anchor="middle">10</text><text class="mut" x="210.0" y="263" font-size="12" text-anchor="middle">25</text><text class="mut" x="350.0" y="263" font-size="12" text-anchor="middle">50</text><text class="mut" x="490.0" y="263" font-size="12" text-anchor="middle">75</text><text class="mut" x="630.0" y="263" font-size="12" text-anchor="middle">100</text><text class="mut" x="350.0" y="285" font-size="13" text-anchor="middle">gap between the two tokens (i − j)</text><text class="mut" x="70" y="24" font-size="13">score piece from one pair</text><rect x="300" y="14" width="14" height="4" fill="var(--red)"/><text x="320" y="20" font-size="13">fast pair: spins, useful only for small gaps</text><rect x="300" y="32" width="14" height="4" fill="var(--violet)"/><text x="320" y="38" font-size="13">slow pair: smooth, separates big gaps</text></svg>
+  <div class="scroll">
+  <table>
+    <tr><th>Gap</th><th>Fast pair (57°/position): angle → piece</th><th>Slow pair (0.57°/position): angle → piece</th></tr>
+    <tr><td>1</td><td>57° → <b>0.54</b></td><td>0.6° → 1.00</td></tr>
+    <tr><td>2</td><td>115° → <b>−0.42</b></td><td>1.1° → 1.00</td></tr>
+    <tr><td>10</td><td>213° → −0.84</td><td>5.7° → <b>0.995</b></td></tr>
+    <tr><td>100</td><td>330° → 0.86</td><td>57° → <b>0.54</b></td></tr>
+  </table>
+  </div>
+  <ul>
+    <li><b>Gap 1 vs 2:</b> slow pair can't tell (1.00 both); <b>fast pair</b> can (0.54 vs −0.42).</li>
+    <li><b>Gap 10 vs 100:</b> fast pair's values jump around (meaningless); <b>slow pair</b> goes steadily 0.995 → 0.54.</li>
+    <li>Every gap gets its own <b>fingerprint</b> across all pairs, and it goes straight into the attention score.</li>
+  </ul>
+
+  <h3 id="s6"><span class="num">6</span>PE vs RoPE, side by side</h3>
+  <div class="scroll">
+  <table>
+    <tr><th></th><th>PE (sine)</th><th>RoPE</th></tr>
+    <tr><td><b>What it does</b></td><td><b>adds</b> sin/cos values to the embedding</td><td><b>turns</b> pairs of q and k using sin/cos</td></tr>
+    <tr><td><b>Where</b></td><td>once, at the input</td><td>inside every attention layer (q and k only)</td></tr>
+    <tr><td><b>Speeds</b></td><td>low dims fast, high dims slow</td><td>same</td></tr>
+    <tr><td><b>Score depends on</b></td><td><b>absolute</b> positions (cross terms)</td><td>only the <b>gap</b> between tokens</td></tr>
+  </table>
+  </div>
+<pre>PE:    score(word at 5, word at 6)  ≠  score(same words at 105, 106)   <span class="c">← absolute positions leak in</span>
+RoPE:  score(word at 5, word at 6)  =  score(same words at 105, 106)   <span class="c">← only the gap (1) matters</span></pre>
+
+  <h3 id="s7"><span class="num">7</span>Who uses what</h3>
+  <div class="scroll">
+  <table>
+    <tr><th>Method</th><th>Models</th></tr>
+    <tr><td>Sine PE</td><td>original Transformer</td></tr>
+    <tr><td>Learned absolute</td><td>GPT-1/2/3, OPT</td></tr>
+    <tr><td>Relative bias</td><td>T5, Gopher, Chinchilla</td></tr>
+    <tr><td><b>RoPE</b></td><td><b>GPT-J, PaLM, LLaMA, most models since 2024</b></td></tr>
+  </table>
+  </div>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: Position embeddings</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 7 questions, following the story.</p>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl easy">Easy</span> Why does a Transformer need position embeddings at all?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Attention scores come from dot products between tokens, which ignore order. Shuffle the tokens and each token gets the same scores. Without position information, "dog bites man" and "man bites dog" look identical.</p>
+    <p><b>Strong candidates also mention:</b> a causal mask gives a decoder some implicit order information, but explicit positions still help a lot.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> How do sinusoidal position embeddings work, and why use many frequencies?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>For position p, each pair of dims gets <code>sin(p × speed_i)</code> and <code>cos(p × speed_i)</code>, with speed falling from fast (low dims) to very slow (high dims). The values are added to the token embedding at the input.</p>
+    <p>Many frequencies cover every distance: fast dims separate nearby positions but repeat too often for far ones; slow dims separate far positions but barely change between neighbours. Like the minute and hour hands of a clock.</p>
+    <p><b>Strong candidates also mention:</b> shifting position by k is a fixed rotation of each (sin, cos) pair, a linear map depending only on k.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Sinusoidal PE has the "shift = rotation" property. Why is it still not a truly relative position scheme?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Because it's added to the word vector. The attention score <code>(word_i + PE_i)·(word_j + PE_j)</code> contains cross terms <code>word_i·PE_j</code> and <code>PE_i·word_j</code>, which mix content with absolute positions. So the score depends on where the tokens are, not only on their distance.</p>
+    <p><b>Strong candidates also mention:</b> the goal is <code>score = g(content_i, content_j, i − j)</code>; RoPE achieves it by rotating instead of adding.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Walk through what RoPE does to a query vector.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Split q (per head) into pairs of dims. For each pair, compute angle = position × that pair's speed (fast for low dims, slow for high dims, same formula as sinusoidal PE). Rotate the pair: <code>(a, b) → (a·cos − b·sin, a·sin + b·cos)</code>. Do the same to k. Then compute attention as usual. Values are not rotated.</p>
+    <p><b>Strong candidates also mention:</b> it's applied in every attention layer, and implementations precompute cos/sin tables for all positions.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Why does RoPE make the attention score depend only on relative position?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Rotation preserves length, and the dot product of two vectors depends on their lengths and the angle between them. q at position i is rotated by i·θ and k at position j by j·θ, so the angle between them shifts by (i − j)·θ. Shift both positions by the same amount and the shift cancels. So the score depends on the content and on i − j only.</p>
+    <p><b>Strong candidates also mention:</b> in matrix form, <code>R(iθ)ᵀ R(jθ) = R((j − i)θ)</code>.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Compare PE and RoPE: where are they applied, what do they do, and what does the score end up depending on?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li><b>PE:</b> adds sin/cos values to the embeddings once, at the input. Score depends on absolute positions (via cross terms).</li>
+      <li><b>RoPE:</b> rotates q and k inside every attention layer, using the same sin/cos and speeds. Score depends only on the gap between tokens.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> RoPE adds no parameters and doesn't touch the residual stream or the values.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> In RoPE, what role do the high-frequency and low-frequency pairs play?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Each pair contributes a piece of the score that depends on gap × its speed. Fast pairs change a lot between gap 1 and gap 2, so they distinguish nearby tokens, but they wrap around many times over long distances. Slow pairs barely change for small gaps but change steadily over large gaps, so they carry long-range distance. Together every gap gets a distinct fingerprint.</p>
+    <p><b>Strong candidates also mention:</b> methods for extending context length mostly work by adjusting these speeds, especially the slow ones, so positions beyond the training length still look familiar.</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <a href="activations.html"><small>← Previous</small>Activations and gating</a>
+  <a class="next" href="hyperparameters.html"><small>Next →</small>Hyperparameters everyone agrees on</a>
+</nav>
+
+</div>
+</body>
+</html>

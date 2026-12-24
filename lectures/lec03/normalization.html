@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Normalization: pre-norm, RMSNorm, no biases</title>
+<link rel="stylesheet" href="../../style.css">
+<style>
+  pre { font-family: var(--mono); font-size: 14px; line-height: 1.55; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; overflow-x: auto; margin: 10px 0; }
+  pre .c { color: var(--muted); }
+  .fig { width: 100%; max-width: 680px; display: block; margin: 12px auto 4px; }
+  .fig text { font-family: inherit; fill: var(--ink); }
+  .fig .mut { fill: var(--muted); }
+  .stage.drop { border-style: dashed; color: var(--muted); background: transparent; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav class="crumbs">
+  <a href="../../index.html">🏠 CS336 Notes</a><span class="sep">›</span>
+  <a href="../../index.html#lectures">Lectures</a><span class="sep">›</span>
+  <a href="../../index.html#lec03">🏗️ Lecture 3: Architecture</a><span class="sep">›</span>
+  <span>Normalization</span>
+</nav>
+
+<section class="topic" id="lec03-norm">
+  <span class="tag">Lecture 3 · Architecture · 1</span>
+  <h2>Normalization: pre-norm, RMSNorm, no biases</h2>
+  <div class="date">Written Dec 2026 · concepts over exact numbers</div>
+
+  <div class="tldr">
+    <b>Summary: if you remember only this</b>
+    <ul>
+      <li>A norm rescales each token's vector to a standard size, so values don't blow up or shrink through many layers.</li>
+      <li><b>Where:</b> before = <b>post-norm</b> (norm on the residual highway). Now = <b>pre-norm</b> (norm only on the sublayer's input). Clean highway → gradients flow easily → stable training, larger learning rates.</li>
+      <li><b>Which:</b> before = <b>LayerNorm</b>. Now = <b>RMSNorm</b>: drops the mean and β, works as well, runs faster.</li>
+      <li><b>Biases:</b> dropped from linear layers and norms: less memory movement, more stable.</li>
+      <li><b>Lesson: FLOPs are not runtime.</b> Norms are tiny in FLOPs but memory-bound, so they still cost real time.</li>
+    </ul>
+  </div>
+
+  <div class="glance-box" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:16px 0 6px;background:var(--card)"><b style="font-size:14px">At a glance: does this save compute or memory?</b><div class="scroll"><table class="glance" style="font-size:13px"><tr><th>Concept</th><th>Main goal</th><th>Training compute</th><th>Training memory</th><th>Inference compute</th><th>Inference memory</th></tr><tr><td><b>Pre-norm</b></td><td>stability</td><td>➖</td><td>➖</td><td>➖</td><td>➖</td></tr><tr><td><b>RMSNorm (vs LayerNorm)</b></td><td>efficiency</td><td>✅ less memory traffic</td><td>✅ small (no β)</td><td>✅</td><td>✅ small</td></tr><tr><td><b>No bias terms</b></td><td>efficiency + stability</td><td>✅ small</td><td>✅ small</td><td>✅ small</td><td>✅ small</td></tr></table></div><p class="caption" style="margin:4px 0 0">✅ saves · ❌ costs more · ➖ no real change · 📏 a way to measure or estimate · — not applicable</p></div>
+
+
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#where">1 · Where: pre vs post</a>
+    <a href="#which">2 · Which: LayerNorm vs RMSNorm</a>
+    <a href="#bias">3 · Dropping biases</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="where"><span class="num">1</span>Where the norm goes: post-norm → pre-norm</h3>
+  <svg class="fig" viewBox="0 0 680 320" role="img" aria-label="Post-norm puts the norm on the residual path; pre-norm puts it before the sublayer and leaves the residual path untouched">
+    <defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+    <g stroke="var(--muted)" stroke-width="1.2" fill="none">
+      <line x1="200" y1="70" x2="200" y2="88" marker-end="url(#ah)"/><line x1="200" y1="130" x2="200" y2="150" marker-end="url(#ah)"/>
+      <path d="M200 76 L90 76 L90 164 L185 164" marker-end="url(#ah)"/><line x1="200" y1="177" x2="200" y2="198" marker-end="url(#ah)"/><line x1="200" y1="240" x2="200" y2="262" marker-end="url(#ah)"/>
+      <line x1="500" y1="70" x2="500" y2="88" marker-end="url(#ah)"/><line x1="500" y1="130" x2="500" y2="148" marker-end="url(#ah)"/>
+      <line x1="500" y1="190" x2="500" y2="205" marker-end="url(#ah)"/><path d="M500 76 L390 76 L390 219 L485 219" marker-end="url(#ah)"/><line x1="500" y1="232" x2="500" y2="262" marker-end="url(#ah)"/>
+      <circle cx="200" cy="164" r="13"/><circle cx="500" cy="219" r="13"/>
+    </g>
+    <text x="200" y="30" font-size="15" font-weight="700" text-anchor="middle">Before: post-norm (2017, BERT)</text>
+    <text x="200" y="64" font-size="15" font-weight="700" text-anchor="middle">x</text>
+    <rect x="140" y="90" width="120" height="40" rx="8" fill="var(--bg)" stroke="var(--line)"/><text x="200" y="115" font-size="14" font-weight="700" text-anchor="middle">Sublayer</text>
+    <text x="200" y="169" font-size="15" font-weight="700" text-anchor="middle">+</text>
+    <rect x="140" y="200" width="120" height="40" rx="8" fill="var(--red-soft)" stroke="var(--red)"/><text x="200" y="225" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--red)">Norm</text>
+    <text x="200" y="280" font-size="15" font-weight="700" text-anchor="middle">out</text>
+    <text class="mut" x="200" y="306" font-size="13" text-anchor="middle">Norm sits on the highway</text>
+    <text x="500" y="30" font-size="15" font-weight="700" text-anchor="middle">Now: pre-norm</text>
+    <text x="500" y="64" font-size="15" font-weight="700" text-anchor="middle">x</text>
+    <rect x="440" y="90" width="120" height="40" rx="8" fill="var(--green-soft)" stroke="var(--green)"/><text x="500" y="115" font-size="14" font-weight="700" text-anchor="middle" style="fill:var(--green)">Norm</text>
+    <rect x="440" y="150" width="120" height="40" rx="8" fill="var(--bg)" stroke="var(--line)"/><text x="500" y="175" font-size="14" font-weight="700" text-anchor="middle">Sublayer</text>
+    <text x="500" y="224" font-size="15" font-weight="700" text-anchor="middle">+</text>
+    <text x="500" y="280" font-size="15" font-weight="700" text-anchor="middle">out</text>
+    <text class="mut" x="500" y="306" font-size="13" text-anchor="middle">Highway is untouched</text>
+  </svg>
+<pre>Before (post-norm):  out = Norm(x + Sublayer(x))
+Now    (pre-norm):   out = x + Sublayer(Norm(x))</pre>
+  <ul>
+    <li><b>Post-norm problem:</b> the norm sits <b>on the residual highway</b>. Every block rescales the whole stream, so the gradient going back to early layers passes through every norm. In deep models gradients <b>shrink or spike</b> → unstable, needs a long careful learning-rate warmup.</li>
+    <li><b>Pre-norm fix:</b> the highway is pure addition (<code>x + something</code>), so gradients flow straight back untouched → <b>stable training, fewer loss spikes, larger learning rates</b>, less dependence on warmup.</li>
+    <li>Almost every modern LLM is pre-norm.</li>
+  </ul>
+  <div class="callout good"><b>Recent twist, "double norm":</b> some models (Gemma 2, Grok) also normalize the sublayer's <b>output</b> before adding it back (OLMo 2 does only this). The rule everyone follows is the same: <b>keep the norm off the residual highway.</b></div>
+
+  <h3 id="which"><span class="num">2</span>Which norm: LayerNorm → RMSNorm</h3>
+  <p><b>Before: LayerNorm</b> (GPT-2, GPT-3, BERT)</p>
+  <div class="pipe">
+    <div class="stage"><b>Step 1</b>subtract mean</div>
+    <div class="stage"><b>Step 2</b>divide by std</div>
+    <div class="stage"><b>Step 3</b>× γ (scale)</div>
+    <div class="stage"><b>Step 4</b>+ β (shift)</div>
+  </div>
+  <p><b>Now: RMSNorm</b> (LLaMA, PaLM, most modern LLMs)</p>
+  <div class="pipe">
+    <div class="stage drop"><b>Dropped</b>no mean</div>
+    <div class="stage now"><b>Step 1</b>divide by RMS</div>
+    <div class="stage now"><b>Step 2</b>× γ (scale)</div>
+    <div class="stage drop"><b>Dropped</b>no β</div>
+  </div>
+<pre>LayerNorm:  y = (x − mean) / std  × γ  + β
+RMSNorm:    y =  x / RMS(x)       × γ          <span class="c">RMS(x) = √(average of x²)</span></pre>
+  <ul>
+    <li><b>Works just as well</b>: centering on the mean turned out not to matter (some papers find RMSNorm slightly better).</li>
+    <li><b>Faster</b>: no mean to compute, no β to store.</li>
+  </ul>
+  <div class="callout warn"><b>FLOPs are not runtime.</b> Norms are a tiny share of FLOPs (matmuls are almost all of it), so why care about saving a few operations? Because norms are <b>memory-bound</b> (Lecture 2, page 4): little math, lots of reading and writing. They take a noticeable share of real time. Fewer steps and parameters = less data moved = faster.</div>
+
+  <h3 id="bias"><span class="num">3</span>Dropping bias terms</h3>
+<pre>Before:  FFN(x) = ReLU(x·W1 + b1)·W2 + b2
+Now:     FFN(x) = ReLU(x·W1)·W2              <span class="c">← no biases</span></pre>
+  <ul>
+    <li>Most modern LLMs remove <code>+ b</code> from all linear layers (and β from norms).</li>
+    <li>Why: <b>less memory and data movement</b> for little gain (same argument as RMSNorm), and <b>more stable</b> training.</li>
+  </ul>
+</section>
+
+
+<section class="interview" id="interview">
+  <h2>🎯 Interview questions: Normalization</h2>
+  <p class="caption">Try to answer out loud before opening each answer. 6 questions, two per section.</p>
+
+<h4>Where: pre-norm vs post-norm</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> What is the difference between pre-norm and post-norm, and which do modern LLMs use?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p><b>Post-norm</b> (original Transformer, BERT): <code>Norm(x + Sublayer(x))</code>, the norm is applied after adding the residual, so it sits on the residual path. <b>Pre-norm</b> (almost all modern LLMs): <code>x + Sublayer(Norm(x))</code>, the norm is applied only to the sublayer's input, and the residual path is pure addition.</p>
+    <p><b>Strong candidates also mention:</b> some recent models add a second norm on the sublayer output ("double norm"), still keeping the residual path free of norms.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Why does pre-norm train more stably than post-norm in deep models?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>In pre-norm, each block computes <code>x + f(x)</code>, so the gradient with respect to <code>x</code> always includes a direct path (the identity) back to earlier layers. Gradients reach early layers without being rescaled by every norm. In post-norm, the gradient passes through a norm at every block, which in deep models leads to shrinking gradients and spikes, so it needs a long learning-rate warmup and smaller learning rates.</p>
+    <p><b>Strong candidates also mention:</b> the original selling point of pre-norm was removing warmup; today the main benefit is stability and tolerating larger learning rates at scale.</p>
+  </div></details>
+</div>
+
+<h4>Which: LayerNorm vs RMSNorm</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl easy">Easy</span> Write LayerNorm and RMSNorm. What does RMSNorm leave out?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>LayerNorm: <code>(x − mean) / std × γ + β</code>. RMSNorm: <code>x / √(mean(x²) + ε) × γ</code>. RMSNorm leaves out subtracting the mean and the β shift.</p>
+    <p><b>Strong candidates also mention:</b> both rescale the vector to a standard size; RMSNorm just doesn't center it, and in practice centering doesn't help.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl hard">Hard</span> Norms are well under 1% of a Transformer's FLOPs. Why would switching to RMSNorm make training noticeably faster?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Because FLOPs are not runtime. Norms are memory-bound: they read and write the whole activation tensor but do very little math per byte. Their share of runtime is much larger than their share of FLOPs. Fewer steps (no mean) and fewer parameters (no β) mean less data moved, which is what actually costs time.</p>
+    <p><b>Strong candidates also mention:</b> the same reasoning motivates kernel fusion: fusing the norm with neighbouring ops avoids extra memory trips.</p>
+  </div></details>
+</div>
+
+<h4>Biases</h4>
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> Why do most modern LLMs drop bias terms?</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <p>Two reasons: biases add parameters and memory traffic for very little quality gain, and removing them makes optimization more stable at scale.</p>
+    <p><b>Strong candidates also mention:</b> this matches the RMSNorm choice (dropping β), so the whole block becomes bias-free.</p>
+  </div></details>
+</div>
+
+<div class="iq">
+  <div class="iq-q"><span class="lvl medium">Medium</span> List what the original 2017 Transformer did for normalization and biases, and what a modern LLaMA-style model does instead.</div>
+  <details><summary>Show answer</summary><div class="iq-a">
+    <ul>
+      <li>Placement: post-norm → <b>pre-norm</b>.</li>
+      <li>Type: LayerNorm → <b>RMSNorm</b>.</li>
+      <li>Biases: present → <b>removed</b>.</li>
+    </ul>
+    <p><b>Strong candidates also mention:</b> the rest of the modern recipe: RoPE for positions and SwiGLU in the feedforward layer.</p>
+  </div></details>
+</div>
+</section>
+
+
+<nav class="pager">
+  <span><small>← Previous</small>Start of Lecture 3</span>
+  <a class="next" href="activations.html"><small>Next →</small>Activations and gating</a>
+</nav>
+
+</div>
+</body>
+</html>
