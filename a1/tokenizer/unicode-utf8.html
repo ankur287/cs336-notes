@@ -23,18 +23,15 @@
 
   <nav class="toc" style="margin:14px 0 0">
     <b>On this page</b>
-    <a href="#story">★ Start here: the story</a>
-    <a href="#my-questions">? My questions</a>
-    <a href="#ids">1 · Code points</a>
-    <a href="#why-not-ids">2 · Why not code points</a>
-    <a href="#bits">3 · Bits &amp; 256</a>
-    <a href="#utf8">4 · UTF-8 &amp; labels</a>
-    <a href="#problems">5 · 📝 Problems</a>
-    <a href="#bpe-bridge">6 · → BPE</a>
+    <a href="#story">1 · The story</a>
+    <a href="#my-questions">2 · My questions</a>
+    <a href="#terms">3 · Proper words</a>
+    <a href="#problems">4 · 📝 Problems</a>
+    <a href="#bpe-bridge">5 · → BPE</a>
     <a href="#interview">🎯 Interview</a>
   </nav>
 
-  <h3 id="story"><span class="num">★</span>Start here: the whole idea as a story</h3>
+  <h3 id="story"><span class="num">1</span>The whole idea as a story</h3>
   <p>Imagine a <b>postman who only understands numbers</b>. That postman is your computer. You want to send your friend some letters. How do you do it?</p>
 
   <h4 style="margin:26px 0 6px;font-size:16px">Step 1. Give every letter a number</h4>
@@ -85,18 +82,19 @@
   <p class="caption">The first three limits are "all the free switches on". The last one is different: 21 switches could count to about 2 million, but Unicode stops its list at 1,114,111.</p>
 
   <h4 style="margin:26px 0 6px;font-size:16px">Step 6. Pack a letter: È, ID 200</h4>
-  <p style="margin-top:0">200 is bigger than 127, so it needs 2 boxes. Two boxes have 11 free switches. Write 200 with 11 switches, <code>00011001000</code>, and cut it into 5 and 6:</p>
+  <p style="margin-top:0">200 is bigger than 127, so it needs 2 boxes. In switches, 200 is <code>11001000</code>. That is 8 switches, but two boxes have 11 free ones. So add 3 zeros in front, <code>00011001000</code>, and cut it into 5 and 6:</p>
   <div class="bitrow"><span class="lbl">box 1</span><span class="bits"><b class="fix">1</b><b class="fix">1</b><b class="fix">0</b><b class="pay">0</b><b class="pay">0</b><b class="pay">0</b><b class="pay">1</b><b class="pay">1</b></span><span class="eq">= 195</span></div>
   <div class="bitrow"><span class="lbl">box 2</span><span class="bits"><b class="fix">1</b><b class="fix">0</b><b class="pay">0</b><b class="pay">0</b><b class="pay">1</b><b class="pay">0</b><b class="pay">0</b><b class="pay">0</b></span><span class="eq">= 136</span></div>
   <div class="encode" style="margin-top:12px"><span class="glyph">È</span><span class="arrow">→</span><span class="bubble">ID 200</span><span class="arrow">→</span><span class="bytes"><span class="byte">195</span><span class="byte">136</span></span></div>
-  <p>Your friend sees <code>110</code>, takes 2 boxes, removes the labels, joins the blue switches and gets 200 back. <a href="#utf8">Section 4</a> does the same for <code>अ</code> with 3 boxes.</p>
+  <p>Your friend sees <code>110</code>, takes 2 boxes, removes the labels, joins the blue switches and gets 200 back.</p>
+  <p>Bigger letters work the same way. <code>अ</code> (2309) needs 3 boxes, <span class="bytes" style="display:inline-flex;vertical-align:middle;margin:2px 0"><span class="byte">224</span><span class="byte">164</span><span class="byte">133</span></span>, cut as 4, 6 and 6.</p>
 
   <h4 style="margin:26px 0 6px;font-size:16px">Step 7. Why a language model likes this</h4>
-  <p style="margin-top:0">A model has to learn every item in its list. One item per letter means about 160,000 items, and most are almost never seen. One item per box value means only <b>256 items</b>, and they can spell anything, even a new emoji.</p>
+  <p style="margin-top:0">A model has to learn every item in its list, like a stack of flashcards. One item per letter means about 160,000 items, and most are almost never seen. One item per box value means only <b>256 items</b>, and they can spell anything, even a new emoji.</p>
   <p>The cost is long rows of boxes. So we find boxes that often sit side by side and glue them into one piece. That gluing is <b>BPE</b>, the <a href="bpe.html">next page</a>.</p>
   <div class="callout good"><b>The whole story in one line:</b> letter → number (Unicode) → labeled boxes (UTF-8) → glue common boxes together (BPE).</div>
 
-  <h3 id="my-questions"><span class="num">?</span>Questions I had, answered simply</h3>
+  <h3 id="my-questions"><span class="num">2</span>Questions I had, answered simply</h3>
   <div class="tldr">
     <b>My understanding, in plain words</b>
     <p style="margin:6px 0 0">Any text in the world can be written as a row of numbers from 0 to 255. Each number is one box. English letters have small IDs (0 to 127), so each takes 1 box. Letters with bigger IDs take 2, 3 or 4 boxes.</p>
@@ -114,6 +112,14 @@
     <div class="iq-a">The box does have 8. The first one is busy being the label <code>0</code>, so it can't help hold the number. That switch was worth 128. Without it, the biggest total is 64+32+16+8+4+2+1 = <b>127</b>.</div>
   </div>
   <div class="iq">
+    <div class="iq-q">How do I write 200 in switches?</div>
+    <div class="iq-a">Go from the biggest switch to the smallest and ask, "Does it fit in what's left?" 128 fits, and 72 is left. 64 fits, and 8 is left. 32 and 16 don't fit. 8 fits, and nothing is left. So the 128, 64 and 8 switches are on: <code>11001000</code>.</div>
+  </div>
+  <div class="iq">
+    <div class="iq-q">Why can we add zeros in front?</div>
+    <div class="iq-a">Zeros in front don't change a number: 007 is still 7. The extra switches are off, so they add nothing. Zeros at the <i>end</i> would change it: 7 becomes 700.</div>
+  </div>
+  <div class="iq">
     <div class="iq-q">Then when do we ever see box values from 128 to 255?</div>
     <div class="iq-a">Only inside letters made of 2, 3 or 4 boxes. Their labels all start with 1, so the switch worth 128 is always on. For example, <code>È</code> is 195 and 136. So a value of 127 or less is always a whole letter, and 128 or more is always a piece.</div>
   </div>
@@ -126,154 +132,28 @@
     <div class="iq-a">Yes. It is a <b>row</b>, not a bag. <span class="bytes" style="display:inline-flex;vertical-align:middle;margin:2px 0"><span class="byte">99</span><span class="byte">97</span><span class="byte">116</span></span> spells <code>cat</code>, and <span class="bytes" style="display:inline-flex;vertical-align:middle;margin:2px 0"><span class="byte">97</span><span class="byte">99</span><span class="byte">116</span></span> spells <code>act</code>. Same boxes, different word.</div>
   </div>
 
-  <p class="caption" style="margin-top:22px">That's the whole idea. The rest of this page says the same thing with the proper terms and more detail.</p>
-
-  <div class="tldr">
-    <b>Summary: if you remember only this</b>
-    <ul>
-      <li>A model needs <b>numbers</b>, not text. <b>Unicode</b> gives every character one ID, a <b>code point</b> (<code>ord('a')</code> = 97). About 160K are assigned, in a table with room for 1.1M.</li>
-      <li>Using code points as the vocabulary is <b>bad</b>: it's huge, and most entries are rare, so they never get learned.</li>
-      <li>A <b>byte</b> is 8 bits, so it holds 2⁸ = <b>256</b> values (0–255). A byte vocabulary has 256 tokens, all used constantly, and no unknown tokens.</li>
-      <li><b>UTF-8</b> turns an ID into <b>1–4 bytes</b>. Each byte starts with <b>label bits</b> (<code>0</code>, <code>110</code>, <code>1110</code>, <code>11110</code> = "a character starts here", <code>10</code> = "continuation"), and the rest of the bits hold the ID. English takes 1 byte, Hindi and CJK 3, emoji 4.</li>
-      <li><b>Bytes belong together:</b> a multi-byte character only means something when all its bytes are read together.</li>
-      <li><b>UTF-8 beats UTF-16 and UTF-32</b> for training: no zero padding (so shorter), no byte-order header, one meaning per byte. It loses only on CJK-heavy text.</li>
-      <li>The cost is <b>longer sequences</b>. <b>BPE</b> fixes that by merging frequent byte pairs (next page).</li>
-    </ul>
-  </div>
-
-  <h3 id="ids"><span class="num">1</span>Every character has an ID (a "code point")</h3>
-  <p>Unicode is one large table that gives every character in every language a number. In Python, <code>ord('a')</code> returns 97 and <code>chr(97)</code> returns <code>'a'</code>.</p>
-  <div class="row">
-    <div class="tile"><span class="ch">M</span><span class="id">77</span></div>
-    <div class="tile"><span class="ch">y</span><span class="id">121</span></div>
-    <div class="tile"><span class="ch">␣</span><span class="id">32</span></div>
-    <div class="tile"><span class="ch">n</span><span class="id">110</span></div>
-    <div class="tile"><span class="ch">a</span><span class="id">97</span></div>
-    <div class="tile"><span class="ch">m</span><span class="id">109</span></div>
-    <div class="tile"><span class="ch">e</span><span class="id">101</span></div>
-    <div class="tile"><span class="ch">␣</span><span class="id">32</span></div>
-    <div class="tile"><span class="ch">i</span><span class="id">105</span></div>
-    <div class="tile"><span class="ch">s</span><span class="id">115</span></div>
-    <div class="tile"><span class="ch">␣</span><span class="id">32</span></div>
-    <div class="tile"><span class="ch">a</span><span class="id">97</span></div>
-    <div class="tile"><span class="ch">n</span><span class="id">110</span></div>
-    <div class="tile"><span class="ch">k</span><span class="id">107</span></div>
-    <div class="tile"><span class="ch">u</span><span class="id">117</span></div>
-    <div class="tile"><span class="ch">r</span><span class="id">114</span></div>
-  </div>
-  <div class="caption">"My name is ankur": 16 characters, all with small IDs (under 128).</div>
-
-  <div class="row" style="margin-top:14px">
-    <div class="tile big"><span class="ch">अ</span><span class="id">2309</span></div>
-    <div class="tile big"><span class="ch">ं</span><span class="id">2306</span></div>
-    <div class="tile big"><span class="ch">क</span><span class="id">2325</span></div>
-    <div class="tile big"><span class="ch">ु</span><span class="id">2369</span></div>
-    <div class="tile big"><span class="ch">र</span><span class="id">2352</span></div>
-  </div>
-  <div class="caption">"अंकुर" (ankur in Hindi): much bigger IDs. It's <b>5</b> code points even though it looks like 3 letters, because the marks ं and ु are separate characters.</div>
-
-  <h4 style="margin:22px 0 6px">How big is the Unicode table?</h4>
-  <p style="margin:0 0 8px">There are <b>1,114,112 possible IDs</b> (0 to <code>0x10FFFF</code>), made of <b>17 "planes" × 65,536</b>. Only about <b>160K</b> of them are actual characters (159,801 in Unicode 17.0). The table is the <i>size</i>, and the characters are the <i>filled slots</i>.</p>
-  <div class="cspace" role="img" aria-label="Unicode code space: about 14% assigned characters, 12% private use, 0.2% surrogates, 73% unassigned">
-    <span class="seg assigned" style="flex:159801"></span>
-    <span class="seg private" style="flex:137468"></span>
-    <span class="seg surrogate" style="flex:2048"></span>
-    <span class="seg empty" style="flex:814795"></span>
-  </div>
-  <div class="cs-legend">
-    <span><i class="assigned"></i><b>Assigned characters</b> ≈ 160K (14%): letters, scripts, emoji…</span>
-    <span><i class="private"></i><b>Private use</b> ≈ 137K (12%): apps put custom symbols here</span>
-    <span><i class="surrogate"></i><b>Surrogates</b> 2,048: UTF-16 internals, never real characters</span>
-    <span><i class="empty"></i><b>Unassigned</b> ≈ 815K (73%): reserved for the future (new scripts, emoji)</span>
-  </div>
-  <div class="callout warn" style="margin-top:12px"><b>Why stop at 1.1M (<code>0x10FFFF</code>)?</b> Because of the older <b>UTF-16</b> encoding: its "surrogate pair" trick can only reach that far, so Unicode capped the table there. That cap is also why <b>UTF-8 never needs more than 4 bytes</b> per character.</div>
-
-  <h3 id="why-not-ids"><span class="num">2</span>Why not just use these IDs as the vocabulary?</h3>
-  <p>Think of each vocabulary entry as a <b>flashcard</b> the model has to learn. It learns a card by seeing it used many times in the training text.</p>
-  <div class="compare">
-    <div class="panel">
-      <h4>❌ One card per Unicode character</h4>
-      <div class="grid uni" id="uniGrid"></div>
-      <div class="legend"><b style="color:var(--accent)">■</b> seen often · <b>■</b> almost never seen</div>
-      <p style="margin:8px 0 0;font-size:14px">About <b>160K cards</b>, most of them rare scripts and symbols. They waste space and barely get learned. That's already as big as a whole modern LLM vocabulary (GPT-2 about 50K, Llama 3 about 128K), <i>before</i> adding any merged tokens.</p>
-    </div>
-    <div class="panel">
-      <h4>✅ One card per byte</h4>
-      <div class="grid byte" id="byteGrid"></div>
-      <div class="legend"><b style="color:var(--green)">■</b> all 256 seen constantly</div>
-      <p style="margin:8px 0 0;font-size:14px">Just <b>256 cards</b>, every one used all the time, so every one is learned well. Any text in any language can be built from them, so there are <b>no unknown tokens</b>.</p>
-    </div>
-  </div>
-  <div class="callout warn"><b>Common mix-up:</b> LLM vocabularies are <b>not</b> in the millions. They're about 32K–256K tokens. The <i>parameters</i> are in the billions and the <i>training tokens</i> in the trillions.</div>
-
-  <h3 id="bits"><span class="num">3</span>Why exactly 256? Bits and bytes</h3>
-  <p>A <b>byte</b> is <b>8 bits</b>, and each bit is 0 or 1. Every extra bit doubles the number of patterns:</p>
+  <h3 id="terms"><span class="num">3</span>The proper words, and a few extra facts</h3>
+  <p>The problems below use the proper words. Here is what each one means in the story.</p>
   <div class="scroll">
   <table>
-    <tr><th>Bits</th><th>Patterns</th><th>Example</th></tr>
-    <tr><td>1</td><td>2</td><td class="mono">0, 1</td></tr>
-    <tr><td>2</td><td>4</td><td class="mono">00, 01, 10, 11</td></tr>
-    <tr><td>3</td><td>8</td><td class="mono">000 … 111</td></tr>
-    <tr><td><b>8</b></td><td><b>2⁸ = 256</b></td><td class="mono">00000000 (0) … 11111111 (255)</td></tr>
+    <tr><th>In the story</th><th>Proper word</th><th>In Python</th></tr>
+    <tr><td>A letter's number</td><td><b>Code point</b></td><td><code>ord('a')</code> → 97, <code>chr(97)</code> → 'a'</td></tr>
+    <tr><td>A switch</td><td><b>Bit</b></td><td><code>bin(200)</code> → '0b11001000'</td></tr>
+    <tr><td>A box</td><td><b>Byte</b></td><td><code>list(b)</code> shows the box values</td></tr>
+    <tr><td>Packing letters into boxes</td><td><b>Encoding</b></td><td><code>s.encode("utf-8")</code></td></tr>
+    <tr><td>Opening the boxes</td><td><b>Decoding</b></td><td><code>b.decode("utf-8")</code></td></tr>
+    <tr><td>A later piece (label <code>10</code>)</td><td><b>Continuation byte</b></td><td></td></tr>
+    <tr><td>Labels plus free switches</td><td><b>Template</b></td><td>2 boxes: <code>110xxxxx 10xxxxxx</code></td></tr>
   </table>
   </div>
-  <p><b>Reading a byte as a number:</b> each position has a fixed value. Add up the positions that hold a 1.</p>
-  <div class="bitrow"><span class="lbl">value</span><span class="place"><i>128</i><i>64</i><i>32</i><i>16</i><i>8</i><i>4</i><i>2</i><i>1</i></span></div>
-  <div class="bitrow"><span class="lbl"><code>a</code></span><span class="bits"><b>0</b><b class="one">1</b><b class="one">1</b><b>0</b><b>0</b><b>0</b><b>0</b><b class="one">1</b></span><span class="eq">= 64+32+1 = 97</span></div>
-  <div class="bitrow"><span class="lbl">max</span><span class="bits"><b class="one">1</b><b class="one">1</b><b class="one">1</b><b class="one">1</b><b class="one">1</b><b class="one">1</b><b class="one">1</b><b class="one">1</b></span><span class="eq">= 255</span></div>
-  <p>8-bit bytes became the standard in the 1960s–70s: enough room for English letters, digits and symbols, and a power of 2, which suits hardware. A byte-level tokenizer gets <b>one base token per byte value</b>, so <b>256 base tokens</b>.</p>
-  <p class="caption">Try it: <code>bin(97)</code> → <code>'0b1100001'</code> · <code>int("01100001", 2)</code> → 97</p>
+  <ul>
+    <li><b>How big is the Unicode book?</b> It has room for 1,114,112 IDs (17 "planes" of 65,536). Only about 160,000 are real characters so far. It stops there because an older encoding, UTF-16, can't reach any higher. That is also why UTF-8 never needs more than 4 boxes.</li>
+    <li><b>What looks like one letter can be more than one character.</b> <code>अंकुर</code> looks like 3 letters, but the marks ं and ु have their own IDs, so it is 5 characters.</li>
+    <li><b>You can start reading anywhere.</b> If you land on a box that starts with <code>10</code>, move forward to the next box that doesn't. A new letter starts there.</li>
+    <li><b>Real vocabularies are not in the millions.</b> GPT-2 has about 50,000 tokens and Llama 3 about 128,000: the byte tokens plus the pieces glued by BPE.</li>
+  </ul>
 
-  <h3 id="utf8"><span class="num">4</span>UTF-8: one long scale becomes several small scales</h3>
-  <p>A byte only holds <b>0–255</b>. UTF-8 stores small IDs in 1 byte and spreads bigger IDs across 2, 3 or 4 bytes. No byte ever goes above 255.</p>
-  <div class="scale"><span class="mono">ID 0 – 127</span><span class="boxes"><i></i></span><span class="ex">a, M, !</span></div>
-  <div class="scale"><span class="mono">ID 128 – 2,047</span><span class="boxes"><i></i><i></i></span><span class="ex">é, ñ</span></div>
-  <div class="scale"><span class="mono">ID 2,048 – 65,535</span><span class="boxes"><i></i><i></i><i></i></span><span class="ex">अ, こ, 牛</span></div>
-  <div class="scale"><span class="mono">ID 65,536 – 1.1M</span><span class="boxes"><i></i><i></i><i></i><i></i></span><span class="ex">😀</span></div>
-  <div class="caption">Each blue box is one byte (0–255). Higher IDs use more boxes.</div>
-
-  <h4 style="margin:22px 0 6px">How an ID is turned into bytes: fill in the templates</h4>
-  <p style="margin-top:0">Each length has a fixed <b>template</b>. <span style="color:var(--amber);font-weight:600">Amber bits are labels</span>: they are fixed and tell you the byte's role. <span style="color:var(--accent);font-weight:600">Blue slots</span> get filled with the ID's bits.</p>
-  <div class="scroll">
-  <table>
-    <tr><th>ID range</th><th>Bytes</th><th>Template</th><th>Slots</th></tr>
-    <tr><td>0 – 127</td><td>1</td><td><span class="bits"><b class="fix">0</b><b class="pay">x</b><b class="pay">x</b><b class="pay">x</b><b class="pay">x</b><b class="pay">x</b><b class="pay">x</b><b class="pay">x</b></span></td><td>7</td></tr>
-    <tr><td>128 – 2,047</td><td>2</td><td class="mono">110xxxxx 10xxxxxx</td><td>11</td></tr>
-    <tr><td>2,048 – 65,535</td><td>3</td><td class="mono">1110xxxx 10xxxxxx 10xxxxxx</td><td>16</td></tr>
-    <tr><td>65,536 – 1.1M</td><td>4</td><td class="mono">11110xxx 10xxxxxx 10xxxxxx 10xxxxxx</td><td>21</td></tr>
-  </table>
-  </div>
-
-  <p><b>Worked example: <code>अ</code> (ID 2309), which falls in the 3-byte range</b></p>
-  <ol>
-    <li>Write the ID in binary: 2309 = <code>100100000101</code> (12 bits).</li>
-    <li>The 3-byte template has 16 slots, so pad with leading zeros and cut into <b>4 | 6 | 6</b>: <code>0000 | 100100 | 000101</code></li>
-    <li>Pour each piece into its slots after the fixed bits:</li>
-  </ol>
-  <div class="bitrow"><span class="lbl">byte 1</span><span class="bits"><b class="fix">1</b><b class="fix">1</b><b class="fix">1</b><b class="fix">0</b><b class="pay">0</b><b class="pay">0</b><b class="pay">0</b><b class="pay">0</b></span><span class="eq">= 128+64+32 = 224</span></div>
-  <div class="bitrow"><span class="lbl">byte 2</span><span class="bits"><b class="fix">1</b><b class="fix">0</b><b class="pay">1</b><b class="pay">0</b><b class="pay">0</b><b class="pay">1</b><b class="pay">0</b><b class="pay">0</b></span><span class="eq">= 128+32+4 = 164</span></div>
-  <div class="bitrow"><span class="lbl">byte 3</span><span class="bits"><b class="fix">1</b><b class="fix">0</b><b class="pay">0</b><b class="pay">0</b><b class="pay">0</b><b class="pay">1</b><b class="pay">0</b><b class="pay">1</b></span><span class="eq">= 128+4+1 = 133</span></div>
-  <div class="encode" style="margin-top:12px">
-    <span class="glyph">अ</span><span class="arrow">→</span><span class="bubble">ID 2309</span><span class="arrow">→</span>
-    <span class="bytes"><span class="byte">224</span><span class="byte">164</span><span class="byte">133</span></span>
-  </div>
-  <div class="callout good"><b>Read the label (first bits) of any byte to know its role:</b> <code>0…</code> is a whole 1-byte character · <code>110…</code>, <code>1110…</code>, <code>11110…</code> start a 2-, 3- or 4-byte character · <code>10…</code> is a continuation byte. That's why you can jump into the middle of a UTF-8 file and still find where the next character starts.</div>
-
-  <p style="margin-top:18px"><b>English</b> uses the 1-byte template, so the byte equals the ID: <code>a</code> → <code>[97]</code>.</p>
-  <div class="scroll">
-  <table>
-    <tr><th>Text</th><th>Characters</th><th>UTF-8 bytes</th></tr>
-    <tr><td>My name is ankur</td><td>16</td><td>16 &nbsp;<span class="caption">(same numbers as the IDs)</span></td></tr>
-    <tr><td>अंकुर</td><td>5</td><td>15 &nbsp;<span class="caption">(3 bytes each)</span></td></tr>
-    <tr><td>hello! こんにちは!</td><td>13</td><td>23 &nbsp;<span class="caption">(handout example)</span></td></tr>
-  </table>
-  </div>
-  <p>Python: <code>s.encode("utf-8")</code> turns a string into bytes · <code>list(b)</code> gives the byte values as ints · <code>b.decode("utf-8")</code> turns bytes back into a string</p>
-
-
-  <div class="callout bad"><b>Trap:</b> one character is <b>not always</b> one byte. A multi-byte character only makes sense when its bytes are read <b>together</b>. A single byte from the middle of <code>अ</code> means nothing on its own.</div>
-
-  <h3 id="problems"><span class="num">5</span>Handout problems</h3>
+  <h3 id="problems"><span class="num">4</span>Handout problems</h3>
   <p class="caption" style="margin-top:0">Answers worked out together, in handout order.</p>
   <div class="prob-head" id="p-unicode1"><span class="pid">📝 Problem unicode1</span><span class="pq">What is <code>chr(0)</code>?</span></div>
   <ul>
@@ -351,7 +231,7 @@
   <div class="callout good"><b>Answer:</b> <code>b'\xf0\x9f'</code> = <code>[240, 159]</code>. The first byte's label (<code>11110</code>) says a 4-byte character starts here, but only one continuation byte follows, so the character is incomplete and can't be decoded. (These are the first 2 bytes of 😭.)<br>
   <span class="caption">Other ways to break it: two continuation bytes with no start byte, or a start byte followed by an ASCII byte instead of a continuation.</span></div>
 
-  <h3 id="bpe-bridge"><span class="num">6</span>Where this leads: BPE</h3>
+  <h3 id="bpe-bridge"><span class="num">5</span>Where this leads: BPE</h3>
   <div class="pipe">
     <div class="stage"><b>Text</b>"the cat"</div>
     <div class="stage now"><b>UTF-8 bytes</b><span class="mono">116 104 101 32 99 97 116</span><br><span class="caption">7 tokens, vocab of 256</span></div>
@@ -541,14 +421,5 @@
 </nav>
 
 </div>
-<script>
-  (function () {
-    const g = document.getElementById('uniGrid');
-    const hot = new Set([0,1,2,3,4,5,6,7,8,9,10,11,40,41,42,43,44,45,80,81,82,163,164,250,251,311]);
-    for (let i = 0; i < 400; i++) { const s = document.createElement('span'); if (hot.has(i)) s.className = 'hot'; g.appendChild(s); }
-    const b = document.getElementById('byteGrid');
-    for (let i = 0; i < 256; i++) { const s = document.createElement('span'); if (i % 7 === 3) s.className = 'cool'; b.appendChild(s); }
-  })();
-</script>
 </body>
 </html>
