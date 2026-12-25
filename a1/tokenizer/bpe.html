@@ -167,25 +167,63 @@
   <div class="callout warn"><b>Ties:</b> when two pairs have the same count, the handout says pick the <b>lexicographically greater</b> pair (compare like dictionary order, and the later one wins). Merge 1 is a tie between <code>(e, s)</code> and <code>(s, t)</code>, both 9. BPE compares the bytes: <code>s</code> is 115 and <code>e</code> is 101, so <code>(s, t)</code> wins.</div>
 
   <h3 id="pretok"><span class="num">4</span>Pre-tokenization: cut into chunks first</h3>
-  <p><b>Problem:</b> counting pairs over the whole raw text is <b>slow</b> (you'd rescan everything for each merge), and it produces tokens like <code>dog!</code> and <code>dog.</code> that differ only in punctuation.</p>
-  <p><b>Fix:</b> first cut the text into word-like <b>chunks</b> (pre-tokens) with a regex (the GPT-2 pattern <code>PAT</code> on handout page 6, using <code>import regex</code>). The space goes at the <b>front</b> of a word.</p>
-  <p><b>PAT only cuts, and it cuts text, not bytes.</b> After the cut, each chunk is turned into bytes, and BPE glues bytes inside each chunk.</p>
+  <p>Before BPE starts, a regex called <b>PAT</b> cuts the text into small word-like <b>chunks</b>. (It is the GPT-2 pattern on handout page 6, using <code>import regex</code>.) A space stays at the <b>front</b> of the next word.</p>
   <div class="wordrow"><span class="freq" style="min-width:80px">text</span><span class="mono">"the cat. the cat! the dog."</span></div>
   <div class="wordrow"><span class="freq" style="min-width:80px">chunks</span><span class="chip">the</span><span class="chip">␣cat</span><span class="chip" style="background:var(--amber-soft);color:var(--amber)">.</span><span class="chip">␣the</span><span class="chip">␣cat</span><span class="chip" style="background:var(--amber-soft);color:var(--amber)">!</span><span class="chip">␣the</span><span class="chip">␣dog</span><span class="chip" style="background:var(--amber-soft);color:var(--amber)">.</span></div>
-  <div class="two" style="margin-top:12px">
-    <div>
-      <h5 style="margin:0 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)">Rule 1: count each unique chunk once</h5>
-      <table style="margin:0"><tr><th>Chunk</th><th>×</th></tr>
-        <tr><td><code>␣the</code></td><td>2</td></tr><tr><td><code>␣cat</code></td><td>2</td></tr><tr><td><code>.</code></td><td>2</td></tr><tr><td><code>the</code>, <code>␣dog</code>, <code>!</code></td><td>1</td></tr></table>
-      <p class="caption">Same as <code>low ×5, lower ×2</code>. To count <code>(c,a)</code>, look at <code>␣cat</code> once and add 2. "the" can appear millions of times but is processed once, which is a huge speedup.</p>
+  <p><b>PAT only cuts, and it cuts text, not bytes.</b> After the cut, each chunk is turned into bytes, and BPE glues bytes inside each chunk.</p>
+  <p>Why bother cutting? Because it fixes <b>two separate problems</b>.</p>
+
+  <h4 style="margin:26px 0 6px;font-size:16px">Problem 1: counting is slow</h4>
+  <p style="margin-top:0">Say "the" appears 1 million times in your text.</p>
+  <div class="compare">
+    <div class="panel">
+      <h4>❌ Without chunks</h4>
+      <p style="margin:0;font-size:15px">The text is one giant row. To count the pair <code>(t, h)</code>, you walk past every "the" and count it, <b>1 million times</b>. Then you glue one pair and walk the whole text again. 10,000 merges means about 10,000 walks.</p>
     </div>
-    <div>
-      <h5 style="margin:0 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)">Rule 2: pairs only <i>inside</i> a chunk</h5>
-      <p style="margin:0"><code>␣cat</code> → <code>(␣,c)</code> <code>(c,a)</code> <code>(a,t)</code> ✅<br><code>t</code> | <code>!</code> sit next to each other in the text but are in <b>different chunks</b>, so <code>(t,!)</code> is never counted and never merged ❌</p>
-      <p class="caption">Result: BPE learns <code>␣cat</code>, and punctuation stays separate.</p>
+    <div class="panel">
+      <h4>✅ With chunks</h4>
+      <p style="margin:0;font-size:15px">You walk the text <b>once</b> and write a short list: each different chunk, and how many times it appears. Then you use only the list. Look at "the" <b>once</b> and add 1 million.</p>
+    </div>
+  </div>
+  <p>Here is the list for our small text:</p>
+  <div class="scroll">
+  <table style="max-width:460px">
+    <tr><th>Chunk</th><th>Times</th><th>Has the pair (t, h)?</th></tr>
+    <tr><td><code>␣the</code></td><td>2</td><td>yes, add 2</td></tr>
+    <tr><td><code>the</code></td><td>1</td><td>yes, add 1</td></tr>
+    <tr><td><code>␣cat</code></td><td>2</td><td>no</td></tr>
+    <tr><td><code>.</code></td><td>2</td><td>no</td></tr>
+    <tr><td><code>␣dog</code>, <code>!</code></td><td>1 each</td><td>no</td></tr>
+  </table>
+  </div>
+  <p>So <code>(t, h)</code> appears 2 + 1 = <b>3</b> times, and we never went back to the text. This is the same idea as <code>low ×5, lower ×2</code> in the demo above.</p>
+  <div class="callout good"><b>Why it works:</b> the same words repeat a lot, so the list is much shorter than the text.</div>
+
+  <h4 style="margin:26px 0 6px;font-size:16px">Problem 2: "dog!" and "dog." become different tokens</h4>
+  <div class="compare">
+    <div class="panel">
+      <h4>❌ Without chunks</h4>
+      <p style="margin:0 0 8px;font-size:15px"><code>g</code> and <code>!</code> sit side by side, so BPE can glue them. You can end up with:</p>
+      <div><span class="chip" style="background:var(--red-soft);color:var(--red)">dog</span> <span class="chip" style="background:var(--red-soft);color:var(--red)">dog!</span> <span class="chip" style="background:var(--red-soft);color:var(--red)">dog.</span> <span class="chip" style="background:var(--red-soft);color:var(--red)">dog,</span> <span class="chip" style="background:var(--red-soft);color:var(--red)">dog?</span></div>
+      <p style="margin:8px 0 0;font-size:15px">That is 5 vocabulary slots for one word. Each token has its own ID, so the model has to learn "dog" 5 times.</p>
+    </div>
+    <div class="panel">
+      <h4>✅ With chunks</h4>
+      <p style="margin:0 0 8px;font-size:15px">PAT cuts between the word and the punctuation. The cut is a <b>wall</b>, and BPE never glues across a wall:</p>
+      <div><span class="chip new">dog</span> <b>|</b> <span class="chip" style="background:var(--amber-soft);color:var(--amber)">!</span> &nbsp; &nbsp; <span class="chip new">dog</span> <b>|</b> <span class="chip" style="background:var(--amber-soft);color:var(--amber)">.</span></div>
+      <p style="margin:8px 0 0;font-size:15px">Now there is one <code>dog</code> token, used everywhere, and <code>!</code> and <code>.</code> are separate tokens.</p>
     </div>
   </div>
 
+  <h4 style="margin:26px 0 6px;font-size:16px">Both fixes on one line each</h4>
+  <div class="scroll">
+  <table>
+    <tr><th>Problem</th><th>Fix</th></tr>
+    <tr><td>Counting is slow</td><td>Look at each <b>different</b> chunk once and add how many times it appears.</td></tr>
+    <tr><td><code>dog!</code> and <code>dog.</code></td><td>Never glue across a wall between chunks.</td></tr>
+  </table>
+  </div>
+  <p><b>The price:</b> BPE can never learn a token that crosses a wall, even a useful one. "New York" is two chunks, <code>New</code> and <code>␣York</code>, so it can never be one token.</p>
   <div class="callout warn"><b>PAT can cut inside a Hindi word.</b> GPT-2's PAT treats marks like ं and ु as non-letters. So <code>अंकुर</code> becomes 5 chunks: <code>अ</code> <code>ं</code> <code>क</code> <code>ु</code> <code>र</code>. BPE can't glue across chunks, so this word can never become one token. <code>नमक</code> has no marks, so it stays one chunk. This is one reason Hindi often costs more tokens.</div>
 
   <!-- STEPS: add each step here as it is learned -->
