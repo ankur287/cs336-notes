@@ -22,16 +22,22 @@
   <div class="date">Started Nov 2026 · in progress</div>
 
   <div class="tldr">
-    <b>Summary: if you remember only this</b>
-    <ul>
-      <li><i>This will be filled in as we finish each step.</i></li>
-    </ul>
+    <b>Read this first: BPE glues bytes, not letters</b>
+    <p style="margin:6px 0 0">Three jobs happen, always in this order:</p>
+    <div class="scroll"><table style="margin:6px 0">
+      <tr><th>Job</th><th>What it does</th><th>Works on</th><th>"the cat"</th></tr>
+      <tr><td><b>1. PAT</b> (regex)</td><td><b>Cuts</b> text into chunks. It never glues.</td><td>characters</td><td class="mono">the | ␣cat</td></tr>
+      <tr><td><b>2. UTF-8</b></td><td><b>Turns</b> each chunk into bytes</td><td>characters → bytes</td><td class="mono">116 104 101 | 32 99 97 116</td></tr>
+      <tr><td><b>3. BPE</b></td><td><b>Glues</b> common neighbours inside a chunk</td><td>bytes</td><td class="mono">[116 104] 101 | …</td></tr>
+    </table></div>
+    <p style="margin:6px 0 0"><b>Why the examples show letters:</b> an English letter is exactly 1 byte, so gluing <code>t</code>+<code>h</code> and gluing <code>116</code>+<code>104</code> are the same thing. Letters are just easier to read. For Hindi or emoji the two are <i>not</i> the same: see <a href="#multibyte">the नमक example</a>.</p>
   </div>
 
   <nav class="toc" style="margin:14px 0 0">
     <b>On this page</b>
     <a href="#why">1 · Why subwords</a>
     <a href="#idea">2 · The idea</a>
+    <a href="#multibyte">↳ Letters with 2–4 bytes</a>
     <a href="#loop">3 · Step-by-step loop &amp; ties</a>
     <a href="#pretok">4 · Pre-tokenization</a>
     <span class="soon">5 · Special tokens</span>
@@ -42,9 +48,9 @@
   <h3 id="why"><span class="num">1</span>Why subwords? The middle ground</h3>
   <p>There are two extreme ways to cut text into tokens. Both have a serious problem. BPE sits in between.</p>
   <p class="caption" style="margin-bottom:4px">Same sentence, three ways:</p>
-  <div class="wordrow"><span class="freq" style="min-width:110px"><b>Bytes / chars</b></span>
-    <span class="chip">M</span><span class="chip">y</span><span class="chip">␣</span><span class="chip">n</span><span class="chip">a</span><span class="chip">m</span><span class="chip">e</span><span class="chip">␣</span><span class="chip">i</span><span class="chip">s</span><span class="chip">␣</span><span class="chip">a</span><span class="chip">n</span><span class="chip">k</span><span class="chip">u</span><span class="chip">r</span>
-    <span class="caption">16 tokens</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:110px"><b>Bytes</b></span>
+    <div class="row" style="margin:0;gap:3px"><div class="tile"><span class="ch" style="font-size:15px">M</span><span class="id">77</span></div><div class="tile"><span class="ch" style="font-size:15px">y</span><span class="id">121</span></div><div class="tile"><span class="ch" style="font-size:15px">␣</span><span class="id">32</span></div><div class="tile"><span class="ch" style="font-size:15px">n</span><span class="id">110</span></div><div class="tile"><span class="ch" style="font-size:15px">a</span><span class="id">97</span></div><div class="tile"><span class="ch" style="font-size:15px">m</span><span class="id">109</span></div><div class="tile"><span class="ch" style="font-size:15px">e</span><span class="id">101</span></div><div class="tile"><span class="ch" style="font-size:15px">␣</span><span class="id">32</span></div><div class="tile"><span class="ch" style="font-size:15px">i</span><span class="id">105</span></div><div class="tile"><span class="ch" style="font-size:15px">s</span><span class="id">115</span></div><div class="tile"><span class="ch" style="font-size:15px">␣</span><span class="id">32</span></div><div class="tile"><span class="ch" style="font-size:15px">a</span><span class="id">97</span></div><div class="tile"><span class="ch" style="font-size:15px">n</span><span class="id">110</span></div><div class="tile"><span class="ch" style="font-size:15px">k</span><span class="id">107</span></div><div class="tile"><span class="ch" style="font-size:15px">u</span><span class="id">117</span></div><div class="tile"><span class="ch" style="font-size:15px">r</span><span class="id">114</span></div></div>
+    <span class="caption">16 tokens. The byte is the number; the letter is only there to help you read.</span></div>
   <div class="wordrow"><span class="freq" style="min-width:110px"><b>Subwords (BPE)</b></span>
     <span class="chip new">My</span><span class="chip new">␣name</span><span class="chip new">␣is</span><span class="chip new">␣an</span><span class="chip new">kur</span>
     <span class="caption">5 tokens (illustrative)</span></div>
@@ -54,11 +60,11 @@
 
   <div class="scroll">
   <table style="margin-top:14px">
-    <tr><th></th><th>Bytes / characters</th><th>Subwords (BPE) ✅</th><th>Whole words</th></tr>
+    <tr><th></th><th>Single bytes</th><th>Subwords (BPE) ✅</th><th>Whole words</th></tr>
     <tr><td><b>Vocab size</b></td><td>tiny (256) ✅</td><td>you choose (e.g. 10K–200K)</td><td>huge (millions of words, names, typos) ❌</td></tr>
     <tr><td><b>Sequence length</b></td><td>very long ❌</td><td>short-ish ✅</td><td>shortest ✅</td></tr>
     <tr><td><b>Unknown words?</b></td><td>never ✅</td><td>never: falls back to bytes ✅</td><td>yes: new words become [UNK] ❌</td></tr>
-    <tr><td><b>Related words share pieces?</b></td><td>only single letters</td><td>yes: <code>play</code> + <code>ing</code>, <code>play</code> + <code>ed</code> ✅</td><td>no: <code>play</code> and <code>playing</code> are unrelated IDs ❌</td></tr>
+    <tr><td><b>Related words share pieces?</b></td><td>only single bytes</td><td>yes: <code>play</code> + <code>ing</code>, <code>play</code> + <code>ed</code> ✅</td><td>no: <code>play</code> and <code>playing</code> are unrelated IDs ❌</td></tr>
   </table>
   </div>
 
@@ -72,14 +78,14 @@
   <h3 id="idea"><span class="num">2</span>The idea: glue the most common pair</h3>
   <p>Bytes give a tiny vocabulary but <b>long sequences</b>. BPE (Byte-Pair Encoding) shortens them by repeating one rule:</p>
   <div class="callout good" style="font-size:17px"><b>Find the pair of neighbouring tokens that appears most often → glue it into one new token → repeat.</b></div>
-  <p>Tiny example with <code>abababc</code>:</p>
-  <div class="wordrow"><span class="freq">start</span><span class="chip">a</span><span class="chip">b</span><span class="chip">a</span><span class="chip">b</span><span class="chip">a</span><span class="chip">b</span><span class="chip">c</span><span class="caption">7 tokens</span></div>
+  <p>Tiny example with <code>abababc</code>. In bytes, a = 97, b = 98 and c = 99:</p>
+  <div class="wordrow"><span class="freq">start</span><span class="chip">97</span><span class="chip">98</span><span class="chip">97</span><span class="chip">98</span><span class="chip">97</span><span class="chip">98</span><span class="chip">99</span><span class="caption">7 tokens</span></div>
   <div class="bars" style="max-width:420px">
-    <div class="bar win"><span>(a, b)</span><span class="fill" style="width:100%"></span><span>3</span></div>
-    <div class="bar"><span>(b, a)</span><span class="fill" style="width:66%"></span><span>2</span></div>
-    <div class="bar"><span>(b, c)</span><span class="fill" style="width:33%"></span><span>1</span></div>
+    <div class="bar win"><span>(97, 98)</span><span class="fill" style="width:100%"></span><span>3</span></div>
+    <div class="bar"><span>(98, 97)</span><span class="fill" style="width:66%"></span><span>2</span></div>
+    <div class="bar"><span>(98, 99)</span><span class="fill" style="width:33%"></span><span>1</span></div>
   </div>
-  <div class="wordrow"><span class="freq">merge 1</span><span class="chip new">ab</span><span class="chip new">ab</span><span class="chip new">ab</span><span class="chip">c</span><span class="caption">4 tokens · vocab = 256 bytes + <code>ab</code></span></div>
+  <div class="wordrow"><span class="freq">merge 1</span><span class="chip new">97 98</span><span class="chip new">97 98</span><span class="chip new">97 98</span><span class="chip">99</span><span class="caption">4 tokens · vocab = 256 bytes + <code>97 98</code> (which reads "ab")</span></div>
   <ul>
     <li>Each merge <b>adds 1 token to the vocabulary</b> and makes sequences <b>shorter</b>.</li>
     <li>You stop when the vocabulary reaches the size you chose (e.g. 10,000 for TinyStories). So <b>final vocab = 256 + special tokens + number of merges</b>.</li>
@@ -90,14 +96,14 @@
   <p style="margin-top:0">The <b>vocabulary</b> is a numbered list of tokens, and the model only ever sees these <b>token IDs</b>. IDs 0–255 are the single bytes. Each merge adds the <b>next free ID</b> as a shortcut for a <b>sequence of bytes</b>. IDs never change after they're created, and later merges can reuse them as building blocks.</p>
   <div class="scroll">
   <table>
-    <tr><th>Merge</th><th>Glue</th><th>New ID</th><th>Token</th><th>Bytes</th></tr>
-    <tr><td>1</td><td>s + t</td><td><b>256</b></td><td><code>st</code></td><td class="mono">115 116</td></tr>
-    <tr><td>2</td><td>e + 256</td><td><b>257</b></td><td><code>est</code></td><td class="mono">101 115 116</td></tr>
-    <tr><td>3</td><td>o + w</td><td>258</td><td><code>ow</code></td><td class="mono">111 119</td></tr>
-    <tr><td>4</td><td>l + 258</td><td>259</td><td><code>low</code></td><td class="mono">108 111 119</td></tr>
-    <tr><td>5</td><td>w + <b>257</b></td><td>260</td><td><code>west</code></td><td class="mono">119 101 115 116</td></tr>
-    <tr><td>6</td><td>n + e</td><td>261</td><td><code>ne</code></td><td class="mono">110 101</td></tr>
-    <tr><td>7</td><td>261 + 260</td><td>262</td><td><code>newest</code></td><td class="mono">110 101 119 101 115 116</td></tr>
+    <tr><th>Merge</th><th>Glue (token IDs)</th><th>New ID</th><th>Its bytes</th><th>Reads as</th></tr>
+    <tr><td>1</td><td class="mono">115 + 116</td><td><b>256</b></td><td class="mono">115 116</td><td><code>st</code></td></tr>
+    <tr><td>2</td><td class="mono">101 + <b>256</b></td><td><b>257</b></td><td class="mono">101 115 116</td><td><code>est</code></td></tr>
+    <tr><td>3</td><td class="mono">111 + 119</td><td>258</td><td class="mono">111 119</td><td><code>ow</code></td></tr>
+    <tr><td>4</td><td class="mono">108 + 258</td><td>259</td><td class="mono">108 111 119</td><td><code>low</code></td></tr>
+    <tr><td>5</td><td class="mono">119 + <b>257</b></td><td>260</td><td class="mono">119 101 115 116</td><td><code>west</code></td></tr>
+    <tr><td>6</td><td class="mono">110 + 101</td><td>261</td><td class="mono">110 101</td><td><code>ne</code></td></tr>
+    <tr><td>7</td><td class="mono">261 + 260</td><td>262</td><td class="mono">110 101 119 101 115 116</td><td><code>newest</code></td></tr>
     <tr><td>…</td><td colspan="4" class="caption">8–12: wi, wid, widest (reuses <b>257</b>), lowe, lower</td></tr>
   </table>
   </div>
@@ -113,12 +119,37 @@
     <div class="scroll"><table style="margin:6px 0">
       <tr><th></th><th>What</th><th>Range</th><th>Example</th></tr>
       <tr><td><b>Code point</b></td><td>which Unicode character</td><td>0 – 1.1M</td><td><code>अ</code> = 2309; 3579 → bytes <span class="mono">224 183 187</span></td></tr>
-      <tr><td><b>Token ID</b></td><td>slot in the tokenizer vocab</td><td>0 – vocab size</td><td>256 = <code>st</code></td></tr>
+      <tr><td><b>Token ID</b></td><td>slot in the tokenizer vocab</td><td>0 – vocab size</td><td>256 = bytes <span class="mono">115 116</span> ("st")</td></tr>
     </table></div>
     Pipeline: <b>character → code point → UTF-8 bytes → token IDs</b>. The tokenizer never sees code points, only bytes. <code>अ</code> starts as 3 tokens <span class="mono">[224, 164, 133]</span>, and BPE may merge them into one new ID if they're common.</div>
 
+  <h3 id="multibyte"><span class="num">↳</span>What about letters with 2, 3 or 4 bytes?</h3>
+  <p><b>Same rule, nothing changes.</b> BPE only gets a row of bytes. It doesn't know where one letter ends and the next begins. Take <code>नमक</code> (salt), where every letter is 3 bytes:</p>
+  <div class="scroll">
+  <table style="max-width:360px">
+    <tr><th>Letter</th><th>Bytes</th></tr>
+    <tr><td>न</td><td class="mono">224 164 168</td></tr>
+    <tr><td>म</td><td class="mono">224 164 174</td></tr>
+    <tr><td>क</td><td class="mono">224 164 149</td></tr>
+  </table>
+  </div>
+  <div class="wordrow"><span class="freq" style="min-width:64px">start</span><span class="chip">224</span><span class="chip">164</span><span class="chip">168</span><span class="chip">224</span><span class="chip">164</span><span class="chip">174</span><span class="chip">224</span><span class="chip">164</span><span class="chip">149</span><span class="caption">9 tokens</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:64px">merge 1</span><span class="chip new">224 164</span><span class="chip">168</span><span class="chip new">224 164</span><span class="chip">174</span><span class="chip new">224 164</span><span class="chip">149</span><span class="caption">6 · not a letter, just a common pair (3 times)</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:64px">merge 2</span><span class="chip new">224 164</span><span class="chip">168</span><span class="chip new">224 164 174</span><span class="chip new">224 164</span><span class="chip">149</span><span class="caption">5 · now all of म</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:64px">merge 3</span><span class="chip new">224 164</span><span class="chip">168</span><span class="chip new">224 164 174 224 164</span><span class="chip">149</span><span class="caption">4 · म plus <b>part of</b> क</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:64px">merge 4</span><span class="chip new">224 164</span><span class="chip">168</span><span class="chip new">224 164 174 224 164 149</span><span class="caption">3 · मक</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:64px">merge 5</span><span class="chip new">224 164 168</span><span class="chip new">224 164 174 224 164 149</span><span class="caption">2 · न | मक</span></div>
+  <div class="wordrow"><span class="freq" style="min-width:64px">merge 6</span><span class="chip new">224 164 168 224 164 174 224 164 149</span><span class="caption">1 · the whole word</span></div>
+  <p class="caption">After merge 1 every pair appears once, so the tie rule picks the order. With lots of text, real counts decide.</p>
+  <ul>
+    <li><b>A merge always joins 2 tokens</b>, but each one can already hold several bytes. So the vocabulary is a mix: 1 byte, 2 bytes, 9 bytes, any length.</li>
+    <li><b>A token can be a broken piece of a letter.</b> <code>224 164</code> alone is not a letter. To decode, first join the bytes of <i>all</i> the tokens, then turn them into text.</li>
+    <li><b>Mixed sizes are fine.</b> <code>café</code> is 1 + 1 + 1 + 2 bytes: <span class="mono">99 97 102 195 169</span>. BPE glues neighbours in that row like any other.</li>
+    <li><b>Why not glue whole letters?</b> We'd have to start with about 160,000 characters in the vocabulary. With bytes we start with 256, and nothing is ever unknown.</li>
+  </ul>
+
   <h3 id="loop"><span class="num">3</span>The full loop, step by step (handout example)</h3>
-  <p>The handout's example corpus (page 7). Instead of the raw text, we count each word once with its frequency: <code>low ×5, lower ×2, widest ×3, newest ×6</code>. Pairs are counted <b>inside words only</b>, and each pair adds the word's frequency. Click <b>Next merge</b>.</p>
+  <p>The handout's example corpus (page 7). Instead of the raw text, we count each word once with its frequency: <code>low ×5, lower ×2, widest ×3, newest ×6</code>. Pairs are counted <b>inside words only</b>, and each pair adds the word's frequency. Click <b>Next merge</b>. The small numbers under each token are its real bytes, and those are what BPE glues.</p>
   <div class="stepper" id="bpeStepper">
     <div class="ctrl">
       <button id="bpPrev">← Back</button>
@@ -133,11 +164,12 @@
     <h5 style="margin:14px 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)">Merges learned so far (in order)</h5>
     <div class="merged-list" id="bpMerges"></div>
   </div>
-  <div class="callout warn"><b>Ties:</b> when two pairs have the same count, the handout says pick the <b>lexicographically greater</b> pair (compare like dictionary order, and the later one wins). Merge 1 is a tie between <code>(e, s)</code> and <code>(s, t)</code>, both 9. Since <code>"s" &gt; "e"</code>, <code>(s, t)</code> wins.</div>
+  <div class="callout warn"><b>Ties:</b> when two pairs have the same count, the handout says pick the <b>lexicographically greater</b> pair (compare like dictionary order, and the later one wins). Merge 1 is a tie between <code>(e, s)</code> and <code>(s, t)</code>, both 9. BPE compares the bytes: <code>s</code> is 115 and <code>e</code> is 101, so <code>(s, t)</code> wins.</div>
 
   <h3 id="pretok"><span class="num">4</span>Pre-tokenization: cut into chunks first</h3>
   <p><b>Problem:</b> counting pairs over the whole raw text is <b>slow</b> (you'd rescan everything for each merge), and it produces tokens like <code>dog!</code> and <code>dog.</code> that differ only in punctuation.</p>
   <p><b>Fix:</b> first cut the text into word-like <b>chunks</b> (pre-tokens) with a regex (the GPT-2 pattern <code>PAT</code> on handout page 6, using <code>import regex</code>). The space goes at the <b>front</b> of a word.</p>
+  <p><b>PAT only cuts, and it cuts text, not bytes.</b> After the cut, each chunk is turned into bytes, and BPE glues bytes inside each chunk.</p>
   <div class="wordrow"><span class="freq" style="min-width:80px">text</span><span class="mono">"the cat. the cat! the dog."</span></div>
   <div class="wordrow"><span class="freq" style="min-width:80px">chunks</span><span class="chip">the</span><span class="chip">␣cat</span><span class="chip" style="background:var(--amber-soft);color:var(--amber)">.</span><span class="chip">␣the</span><span class="chip">␣cat</span><span class="chip" style="background:var(--amber-soft);color:var(--amber)">!</span><span class="chip">␣the</span><span class="chip">␣dog</span><span class="chip" style="background:var(--amber-soft);color:var(--amber)">.</span></div>
   <div class="two" style="margin-top:12px">
@@ -153,6 +185,8 @@
       <p class="caption">Result: BPE learns <code>␣cat</code>, and punctuation stays separate.</p>
     </div>
   </div>
+
+  <div class="callout warn"><b>PAT can cut inside a Hindi word.</b> GPT-2's PAT treats marks like ं and ु as non-letters. So <code>अंकुर</code> becomes 5 chunks: <code>अ</code> <code>ं</code> <code>क</code> <code>ु</code> <code>र</code>. BPE can't glue across chunks, so this word can never become one token. <code>नमक</code> has no marks, so it stays one chunk. This is one reason Hindi often costs more tokens.</div>
 
   <!-- STEPS: add each step here as it is learned -->
 </section>
@@ -297,6 +331,7 @@ const BPE_STATES = [{"words": [[["l", "o", "w"], 5], [["l", "o", "w", "e", "r"],
 (function () {
   let i = 0;
   const $ = id => document.getElementById(id);
+  const tok = t => t + '<small style="display:block;font-size:10px;font-weight:400;opacity:.8">' + Array.from(new TextEncoder().encode(t)).join(' ') + '</small>';
   const total = st => st.words.reduce((a, [t, f]) => a + t.length * f, 0);
   function render() {
     const st = BPE_STATES[i], last = i === BPE_STATES.length - 1;
@@ -307,8 +342,8 @@ const BPE_STATES = [{"words": [[["l", "o", "w"], 5], [["l", "o", "w", "e", "r"],
       while (k < toks.length) {
         const hit = win && k < toks.length - 1 && toks[k] + '\u0001' + toks[k + 1] === win;
         const cls = t => 'chip' + (t.length > 1 ? ' new' : '') + (hit ? ' hit' : '');
-        if (hit) { html += '<span class="' + cls(toks[k]) + '">' + toks[k] + '</span><span class="' + cls(toks[k+1]) + '">' + toks[k+1] + '</span>'; k += 2; }
-        else { html += '<span class="chip' + (toks[k].length > 1 ? ' new' : '') + '">' + toks[k] + '</span>'; k += 1; }
+        if (hit) { html += '<span class="' + cls(toks[k]) + '">' + tok(toks[k]) + '</span><span class="' + cls(toks[k+1]) + '">' + tok(toks[k+1]) + '</span>'; k += 2; }
+        else { html += '<span class="chip' + (toks[k].length > 1 ? ' new' : '') + '">' + tok(toks[k]) + '</span>'; k += 1; }
       }
       return '<div class="wordrow"><span class="freq">×' + f + '</span>' + html + '</div>';
     }).join('');
