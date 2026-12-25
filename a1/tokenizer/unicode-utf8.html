@@ -21,6 +21,113 @@
   <h2>Unicode &amp; UTF-8: turning text into numbers</h2>
   <div class="date">Studied Nov 2026</div>
 
+  <nav class="toc" style="margin:14px 0 0">
+    <b>On this page</b>
+    <a href="#story">★ Start here: the story</a>
+    <a href="#my-questions">? My questions</a>
+    <a href="#ids">1 · Code points</a>
+    <a href="#why-not-ids">2 · Why not code points</a>
+    <a href="#bits">3 · Bits &amp; 256</a>
+    <a href="#utf8">4 · UTF-8 &amp; labels</a>
+    <a href="#problems">5 · 📝 Problems</a>
+    <a href="#bpe-bridge">6 · → BPE</a>
+    <a href="#interview">🎯 Interview</a>
+  </nav>
+
+  <h3 id="story"><span class="num">★</span>Start here: the whole idea as a story</h3>
+  <p>Imagine a <b>postman who only understands numbers</b>. That postman is your computer. You want to send your friend some letters. How do you do it?</p>
+
+  <h4 style="margin:26px 0 6px;font-size:16px">Step 1. Give every letter a number</h4>
+  <p style="margin-top:0">People made one big number book for all the letters in the world. The book is called <b>Unicode</b>. A letter's number is its <b>ID</b> (the proper name is <b>code point</b>).</p>
+  <div class="row">
+    <div class="tile"><span class="ch">a</span><span class="id">97</span></div>
+    <div class="tile big"><span class="ch">È</span><span class="id">200</span></div>
+    <div class="tile big"><span class="ch">अ</span><span class="id">2309</span></div>
+    <div class="tile big"><span class="ch">😭</span><span class="id">128557</span></div>
+  </div>
+
+  <h4 style="margin:26px 0 6px;font-size:16px">Step 2. Put the number in a box</h4>
+  <p style="margin-top:0">The postman carries small boxes. Each box has <b>8 light switches</b>, and each switch is on (1) or off (0). One switch is a <b>bit</b>. One box is a <b>byte</b>.</p>
+  <p>Eight switches can make 2×2×2×2×2×2×2×2 = <b>256</b> patterns, so a box can show any number from <b>0 to 255</b>.</p>
+
+  <h4 style="margin:26px 0 6px;font-size:16px">Step 3. Big numbers need more boxes</h4>
+  <p style="margin-top:0"><code>अ</code> is 2309. That is too big for one box, so we split it across several boxes. But now your friend sees a long row of boxes and has a new problem: <b>is this box a whole letter, or just a piece of one?</b></p>
+
+  <h4 style="margin:26px 0 6px;font-size:16px">Step 4. Put a label on every box</h4>
+  <p style="margin-top:0">We use the first few switches of each box as a <b>label</b>. This labeling rule is <b>UTF-8</b>.</p>
+  <div class="scroll">
+  <table>
+    <tr><th>Box starts with</th><th>The box is saying</th></tr>
+    <tr><td><code>0</code></td><td>"I am a whole letter by myself."</td></tr>
+    <tr><td><code>110</code></td><td>"I start a letter made of 2 boxes."</td></tr>
+    <tr><td><code>1110</code></td><td>"I start a letter made of 3 boxes."</td></tr>
+    <tr><td><code>11110</code></td><td>"I start a letter made of 4 boxes."</td></tr>
+    <tr><td><code>10</code></td><td>"I am a later piece. Keep me with the boxes before me."</td></tr>
+  </table>
+  </div>
+  <div class="callout good"><b>Two jobs, two names:</b> Unicode picks the number. UTF-8 packs that number into boxes.</div>
+
+  <h4 style="margin:26px 0 6px;font-size:16px">Step 5. Why one box stops at 127, not 255</h4>
+  <p style="margin-top:0">A one-box letter must start with the label <code>0</code>. The box still has 8 switches, but the label uses the first one. Only <b>7 are left for the number</b>.</p>
+  <div class="bitrow"><span class="lbl">worth</span><span class="place"><i>128</i><i>64</i><i>32</i><i>16</i><i>8</i><i>4</i><i>2</i><i>1</i></span></div>
+  <div class="bitrow"><span class="lbl">biggest</span><span class="bits"><b class="fix">0</b><b class="pay">1</b><b class="pay">1</b><b class="pay">1</b><b class="pay">1</b><b class="pay">1</b><b class="pay">1</b><b class="pay">1</b></span><span class="eq">64+32+16+8+4+2+1 = 127</span></div>
+  <p class="caption"><span style="color:var(--amber);font-weight:600">Amber = label.</span> <span style="color:var(--accent);font-weight:600">Blue = the number.</span> The label sits on the switch worth 128, so a one-box letter can never use that 128.</p>
+  <p>Longer letters lose switches to labels too, in every box:</p>
+  <div class="scroll">
+  <table>
+    <tr><th>Boxes</th><th>All switches</th><th>Used by labels</th><th>Left for the number</th><th>IDs it is used for</th></tr>
+    <tr><td>1</td><td>8</td><td>1</td><td><b>7</b></td><td>0 – 127</td></tr>
+    <tr><td>2</td><td>16</td><td>3 + 2 = 5</td><td><b>11</b></td><td>128 – 2,047</td></tr>
+    <tr><td>3</td><td>24</td><td>4 + 2 + 2 = 8</td><td><b>16</b></td><td>2,048 – 65,535</td></tr>
+    <tr><td>4</td><td>32</td><td>5 + 2 + 2 + 2 = 11</td><td><b>21</b></td><td>65,536 – 1,114,111</td></tr>
+  </table>
+  </div>
+  <p class="caption">The first three limits are "all the free switches on". The last one is different: 21 switches could count to about 2 million, but Unicode stops its list at 1,114,111.</p>
+
+  <h4 style="margin:26px 0 6px;font-size:16px">Step 6. Pack a letter: È, ID 200</h4>
+  <p style="margin-top:0">200 is bigger than 127, so it needs 2 boxes. Two boxes have 11 free switches. Write 200 with 11 switches, <code>00011001000</code>, and cut it into 5 and 6:</p>
+  <div class="bitrow"><span class="lbl">box 1</span><span class="bits"><b class="fix">1</b><b class="fix">1</b><b class="fix">0</b><b class="pay">0</b><b class="pay">0</b><b class="pay">0</b><b class="pay">1</b><b class="pay">1</b></span><span class="eq">= 195</span></div>
+  <div class="bitrow"><span class="lbl">box 2</span><span class="bits"><b class="fix">1</b><b class="fix">0</b><b class="pay">0</b><b class="pay">0</b><b class="pay">1</b><b class="pay">0</b><b class="pay">0</b><b class="pay">0</b></span><span class="eq">= 136</span></div>
+  <div class="encode" style="margin-top:12px"><span class="glyph">È</span><span class="arrow">→</span><span class="bubble">ID 200</span><span class="arrow">→</span><span class="bytes"><span class="byte">195</span><span class="byte">136</span></span></div>
+  <p>Your friend sees <code>110</code>, takes 2 boxes, removes the labels, joins the blue switches and gets 200 back. <a href="#utf8">Section 4</a> does the same for <code>अ</code> with 3 boxes.</p>
+
+  <h4 style="margin:26px 0 6px;font-size:16px">Step 7. Why a language model likes this</h4>
+  <p style="margin-top:0">A model has to learn every item in its list. One item per letter means about 160,000 items, and most are almost never seen. One item per box value means only <b>256 items</b>, and they can spell anything, even a new emoji.</p>
+  <p>The cost is long rows of boxes. So we find boxes that often sit side by side and glue them into one piece. That gluing is <b>BPE</b>, the <a href="bpe.html">next page</a>.</p>
+  <div class="callout good"><b>The whole story in one line:</b> letter → number (Unicode) → labeled boxes (UTF-8) → glue common boxes together (BPE).</div>
+
+  <h3 id="my-questions"><span class="num">?</span>Questions I had, answered simply</h3>
+  <div class="tldr">
+    <b>My understanding, in plain words</b>
+    <p style="margin:6px 0 0">Any text in the world can be written as a row of numbers from 0 to 255. Each number is one box. English letters have small IDs (0 to 127), so each takes 1 box. Letters with bigger IDs take 2, 3 or 4 boxes.</p>
+  </div>
+  <div class="iq">
+    <div class="iq-q">Why does English need fewer boxes than Hindi?</div>
+    <div class="iq-a">English letters have small IDs, and small IDs fit in one box. Unicode copied its first 128 IDs from <b>ASCII</b>, an older list made for English. Hindi letters come later in the book (<code>अ</code> is 2309), so each one needs 3 boxes.</div>
+  </div>
+  <div class="iq">
+    <div class="iq-q">A box holds 0 to 255. So why does ID 200 need 2 boxes?</div>
+    <div class="iq-a">Because of the label. A one-box letter must start with <code>0</code>, which leaves 7 switches, and 7 switches stop at 127. Now look at 200 written with all 8 switches: <code>11001000</code>. It starts with <code>110</code>, which means "I start a letter made of 2 boxes". Your friend would wait for a second box that never comes.</div>
+  </div>
+  <div class="iq">
+    <div class="iq-q">There are 8 switches. Why do we count only 7?</div>
+    <div class="iq-a">The box does have 8. The first one is busy being the label <code>0</code>, so it can't help hold the number. That switch was worth 128. Without it, the biggest total is 64+32+16+8+4+2+1 = <b>127</b>.</div>
+  </div>
+  <div class="iq">
+    <div class="iq-q">Then when do we ever see box values from 128 to 255?</div>
+    <div class="iq-a">Only inside letters made of 2, 3 or 4 boxes. Their labels all start with 1, so the switch worth 128 is always on. For example, <code>È</code> is 195 and 136. So a value of 127 or less is always a whole letter, and 128 or more is always a piece.</div>
+  </div>
+  <div class="iq">
+    <div class="iq-q">Do we count boxes per word or per letter?</div>
+    <div class="iq-a">Per letter, then add them up. <code>cat</code> is 3 letters × 1 box = <b>3 boxes</b>: <span class="bytes" style="display:inline-flex;vertical-align:middle;margin:2px 0"><span class="byte">99</span><span class="byte">97</span><span class="byte">116</span></span> <code>अंकुर</code> is 5 characters × 3 boxes = <b>15 boxes</b>.</div>
+  </div>
+  <div class="iq">
+    <div class="iq-q">Does the order of the boxes matter?</div>
+    <div class="iq-a">Yes. It is a <b>row</b>, not a bag. <span class="bytes" style="display:inline-flex;vertical-align:middle;margin:2px 0"><span class="byte">99</span><span class="byte">97</span><span class="byte">116</span></span> spells <code>cat</code>, and <span class="bytes" style="display:inline-flex;vertical-align:middle;margin:2px 0"><span class="byte">97</span><span class="byte">99</span><span class="byte">116</span></span> spells <code>act</code>. Same boxes, different word.</div>
+  </div>
+
+  <p class="caption" style="margin-top:22px">That's the whole idea. The rest of this page says the same thing with the proper terms and more detail.</p>
+
   <div class="tldr">
     <b>Summary: if you remember only this</b>
     <ul>
@@ -33,17 +140,6 @@
       <li>The cost is <b>longer sequences</b>. <b>BPE</b> fixes that by merging frequent byte pairs (next page).</li>
     </ul>
   </div>
-
-  <nav class="toc" style="margin:14px 0 0">
-    <b>On this page</b>
-    <a href="#ids">1 · Code points</a>
-    <a href="#why-not-ids">2 · Why not code points</a>
-    <a href="#bits">3 · Bits &amp; 256</a>
-    <a href="#utf8">4 · UTF-8 &amp; labels</a>
-    <a href="#problems">5 · 📝 Problems</a>
-    <a href="#bpe-bridge">6 · → BPE</a>
-    <a href="#interview">🎯 Interview</a>
-  </nav>
 
   <h3 id="ids"><span class="num">1</span>Every character has an ID (a "code point")</h3>
   <p>Unicode is one large table that gives every character in every language a number. In Python, <code>ord('a')</code> returns 97 and <code>chr(97)</code> returns <code>'a'</code>.</p>
